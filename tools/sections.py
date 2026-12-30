@@ -86,6 +86,7 @@ class SectionMap(dict):
         self.data_sites = {}
         self.data_words = {}
         self.verified_data = {}
+        self.entrypoints = None
 
 
 def bss_layout(sections, gaps, symbols):
@@ -442,6 +443,12 @@ def initialized_data(file, elf, symtab, sections, extents, numeric_start, image_
                 if (pos or address is None or address % 4 or not MAIN <= address < CODE_END
                         or symbols.get(f"func_{address:08X}") != address):
                     raise ValueError(f"invalid callback in .data: {sym.name}")
+                # The original index establishes identity. An edited build
+                # can put that same function at a different entry point.
+                if getattr(sections, "entrypoints", None) is not None:
+                    address = sections.entrypoints.get(sym.name)
+                    if address is None or address % 4 or not MAIN <= address < CODE_END:
+                        raise ValueError(f"missing relocated callback in .data: {sym.name}")
             elif storage == "SHN_UNDEF" and kind in ("STT_NOTYPE", "STT_OBJECT"):
                 # Only named buffers with independently checked bounds can
                 # start partway through another file's BSS.

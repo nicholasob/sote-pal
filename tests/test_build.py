@@ -1,6 +1,7 @@
 """Fast checks with synthetic inputs. No ROM, compiler, emulator or network needed."""
 from contextlib import redirect_stderr, redirect_stdout
 import csv
+from dataclasses import dataclass
 from io import BytesIO, StringIO
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import cartridge
 import clean
 import lzh
+import mod_layout
 import rom
 import setup
 
@@ -122,7 +124,7 @@ class InputTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             keep = {"pal-inputs.bin", "my-notes.txt", "mod.z64"}
-            for name in keep | {"linked.o", "linked.z64", "rebuilt.elf", "mod.tsv"}:
+            for name in keep | {"linked.o", "linked.z64", "rebuilt.elf", "mod.tsv", "mod-functions.tsv"}:
                 (root / name).write_bytes(b"private")
             with patch.object(clean, "BUILD", root), patch.object(clean, "ROM", root / "mod.z64"):
                 with redirect_stdout(StringIO()):
@@ -198,6 +200,51 @@ class CompressionTests(unittest.TestCase):
         self.assertEqual(list(lzh.compact_tokens(raw)), [(ord("A"), None), (lzh.MAX_LENGTH + 253, 0)])
 
 
+@dataclass(frozen=True)
+class Procedure:
+    symbol: str
+    address: int
+    size: int
+
+
+class ModLayoutTests(unittest.TestCase):
+    def test_shorter_function_and_reordered_functions_follow_compiler(self):
+        original = [Procedure("a", rom.MAIN, 16), Procedure("b", rom.MAIN + 16, 8)]
+        for sizes, expected in (
+            ({"a": (0, 8), "b": (8, 8)}, [("a", 0), ("b", 8)]),
+            ({"a": (8, 12), "b": (0, 8)}, [("b", 0), ("a", 8)]),
+        ):
+            result = mod_layout._procedures("a.c", original, sizes)
+            self.assertEqual([(i.symbol, i.address - rom.MAIN) for i in result], expected)
+        self.assertEqual(original[1].address, rom.MAIN + 16)
+
+    def test_invalid_symbols_offsets_and_lengths_fail(self):
+        group = [Procedure("f", rom.MAIN, 8)]
+        for sizes in ({}, {"x": (0, 8)}, {"f": (0, 8), "g": (8, 8)},
+                      {"f": (4, 8)}, {"f": (0, 6)}, {"f": (0, 0)}):
+            with self.subTest(sizes=sizes), self.assertRaises(ValueError):
+                mod_layout._procedures("a.c", group, sizes)
+
+    def fit(self, units, limit):
+        groups = [(p, [Procedure(p, rom.MAIN + offset, size)]) for p, offset, size in units]
+        result = mod_layout._fit(groups, rom.MAIN, rom.MAIN + limit)
+        return [(p, at - rom.MAIN, n) for p, _, at, n in result]
+
+    def test_growth_can_use_space_before_or_after(self):
+        self.assertEqual(self.fit([("a.c", 0, 20), ("b.c", 16, 8)], 48),
+                         [("a.c", 0, 20), ("b.c", 32, 8)])
+        self.assertEqual(self.fit([("a.c", 0, 8), ("b.c", 32, 20)], 48),
+                         [("a.c", 0, 8), ("b.c", 16, 20)])
+
+    def test_compact_only_when_necessary_and_keep_assembly_aligned(self):
+        units = [("a.c", 0, 20), ("b.c", 16, 12), ("c.s", 32, 8)]
+        self.assertEqual(self.fit(units, 48), [("a.c", 0, 20), ("b.c", 20, 12), ("c.s", 32, 8)])
+        with self.assertRaisesRegex(ValueError, "exceeds available RAM"):
+            self.fit([("a.c", 0, 20), ("b.s", 16, 8)], 32)
+        with self.assertRaisesRegex(ValueError, "exceeds available RAM by 4 bytes"):
+            self.fit([("a.c", 0, 20), ("b.c", 16, 16)], 32)
+
+
 class CartridgeTests(unittest.TestCase):
     def setUp(self):
         self.slot = cartridge.NEXT_OFFSET - cartridge.MAIN_OFFSET
@@ -208,10 +255,10 @@ class CartridgeTests(unittest.TestCase):
     def build(self, block, decoded):
         with (patch.object(cartridge, "program", return_value=self.program),
               patch.object(cartridge, "compress", return_value=block),
-              patch.object(cartridge, "run_decoder", return_value=decoded),
+              patch.object(rom, "run_loader", return_value=decoded),
               patch.object(cartridge, "update_checksum", side_effect=lambda data: data),
               redirect_stdout(StringIO())):
-            return cartridge.assemble(None, {}, self.assets, mod=True)
+            return cartridge.assemble(None, {}, self.assets, mod=True, main_entry=rom.MAIN)
 
     def test_refuse_overflow_and_failed_decode(self):
         with self.assertRaisesRegex(ValueError, "exceeds the packed PAL slot by 1"):

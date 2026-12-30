@@ -10,6 +10,8 @@ from elftools.elf.elffile import ELFFile
 
 import build
 import cartridge
+import mod_cases
+import mod_layout
 import rom
 
 
@@ -71,10 +73,11 @@ def custom_build(tool, files, objects, listings, sections, symbols, plan, assets
             source, path, tool, listing=True, variant=text.replace(before, after))
     struct.pack_into(">f", expected, 0x800E2240 - rom.MAIN, 125.0)
     struct.pack_into(">H", expected, 0x800B97A2 - rom.MAIN, 12347)
-    placed, _ = build.placements(files, objects, sections, symbols, plan, tool)
-    linked = build.collect(plan, files, placed)
-    build.verify_storage(files, objects, listings, symbols, cartridge.program(plan, linked, assets.data))
-    output = cartridge.assemble(plan, linked, assets, mod=True)
+    moved, layout, linked, _ = build.source_link(files, objects, listings, sections, symbols,
+                                                 plan, tool, assets, mod=True)
+    if files != moved:
+        raise ValueError("same-size changes should keep the original entries")
+    output = cartridge.assemble(layout, linked, assets, mod=True, main_entry=mod_layout.main_entry(moved))
     if rom.run_decoder(output) != expected:
         raise ValueError("the two source changes did not survive the custom build")
     if (output[:16] != reference[:16] or output[24:cartridge.MAIN_OFFSET] != reference[24:cartridge.MAIN_OFFSET]
@@ -104,6 +107,7 @@ def exercise(tool, originals, memory):
         raise ValueError("whole IDO link differs from PAL")
     cartridge.verify(cartridge.assemble(plan, linked, assets), reference)
     custom_build(tool, files, objects, listings, sections, symbols, plan, assets, reference, image)
+    mod_errors = mod_cases.exercise(tool, files, objects, listings, sections, symbols, plan, assets, image)
     switches = build.table("switches")
     direct, branches, tables, calls = transfers(files, image, switches)
     print(f"Linked code covers {direct} fixed jumps and calls, {branches} branches and "
@@ -238,4 +242,4 @@ def exercise(tool, originals, memory):
             raise ValueError(f"whole-link test missed {reason}")
     print(f"Standalone IDO build of {len(objects)} objects reproduced the PAL cartridge "
           f"({len(examples)} faults detected)")
-    return len(examples)
+    return len(examples) + mod_errors

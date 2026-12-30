@@ -27,30 +27,45 @@ This changes the initial value at `0x800E2240` used by the on-foot player logic.
 
 Revert your edits to return to a matching build. The regular `make` command deliberately fails if a change produces a different cartridge hash.
 
-## What fits
+## Grow a function
 
-The current linker preserves PAL addresses. Start with changes to existing scalar values, arithmetic, conditions or constants. Two equivalent-looking C expressions can have different compiled sizes.
+In [src/frame_time.c](../src/frame_time.c), insert one line in `func_800B9750`, immediately before the sign test. This example changes the random sequence by toggling the low bit of each new seed.
 
-- Each indexed function must keep its symbol, position and compiled size. A smaller function also fails this check. Adding a new `.c` or `.s` file under `src/` requires an entry in the project tables.
-- [Absolute addresses](addresses.tsv) and [references to data-only files](data-units.tsv) identify 111 instruction pairs in 34 functions. Even an edit that preserves a function's size can move one of those instructions and fail with `invalid linker address`. Look up the two reported addresses in the `hi` and `lo` columns to find the affected reference.
-- Initialized data, constant pools and uninitialized storage must still fit their mapped locations. Some literal values and pointer fields have additional checks.
-- The main program must still unpack to 974,528 bytes and fit in its 530,704-byte cartridge slot when compressed.
-- Changes that require moving other functions, growing a section or adding resources need additional layout work. The tool reports a failure if the edit does not fit.
+```diff
+     seed = (int)(seed * 1103515245U + 12345U);
++    seed ^= 1;
+     if (seed < 0) {
+```
 
-A message about function names, offsets or sizes means the generated object no longer fits the index. To inspect a particular function against the original, make your ROM available again and run `python tools/check.py --show ITEM` with the symbol or address from [items.tsv](items.tsv). Keep the original digests and input map intact.
+Run `make mod` and open `build/mod-functions.tsv`. With this edit alone, IDO produces the following entries.
 
-### Why a small change can fail
+| Original ID | PAL address | Mod address | PAL bytes | Mod bytes |
+|---|---|---|---:|---:|
+| `func_800B9750` | `0x800B9750` | `0x800B9750` | 128 | 136 |
+| `func_800B97D0` | `0x800B97D0` | `0x800B97D8` | 136 | 136 |
 
-The [object checks](../tools/build.py) enforce the existing positions and sizes even in mod mode. Free space in the compressed cartridge slot does not give a function more space in RAM.
+The second function keeps its name even though it moved eight bytes. Use its name in C and its new address for a debugger breakpoint. Leave [items.tsv](items.tsv) and the original digests unchanged.
 
-For example, IDO compiled the random-number routine `func_800B9750` to 128 bytes with either increment above. Inserting `seed ^= 1;` before `if (seed < 0)` grew it to 136 bytes. In that object the next function would begin at `0x800B97D8`, eight bytes past its indexed address. The linker checks rejected the second edit before compression.
+## What can move
 
-Projects that can move code and update its references often call this **shiftable**. [Ocarina of Time](https://github.com/zeldaret/oot) and [Majora's Mask](https://github.com/zeldaret/mm) describe limits on which parts can move. [Mario Kart 64's linker script](https://github.com/n64decomp/mk64/blob/master/mk64.ld) checks that major memory regions fit without overlapping. Supporting that flexibility here would require resolving moved code and data references, including references in external inputs, while preserving the original layout for matching builds.
+`make` and `make verify` use the PAL addresses and lengths to check the reconstruction. A function that changes size can move later instructions and alter calls across the program. `make mod` reads the sizes and offsets from the new compiler objects, then [places the functions](../tools/mod_layout.py) and [relocates references](../tools/ido_order.py). This includes direct calls, switch targets and function pointers emitted by IDO.
+
+[Absolute addresses](addresses.tsv) and [references to data-only files](data-units.tsv) record 111 pairs of instructions in 34 PAL functions. Typically one instruction loads the high half of a data address and the other uses the low half. In a mod, both instructions can move within their function and the function itself can move. The builder finds each pair through IDO's relocation records and checks the address it actually computes. A `missing valid relocation pair` error names the expected symbol and function. Check whether the edit removed the reference, replaced the symbol with a numeric address or changed the way the compiler accesses it.
+
+### Limits
+
+- Keep the indexed function names and their source files. Existing C functions can grow, shrink or change order within a file. Assembly files move as units, preserving internal labels and relative branches. Adding functions or files requires further build support.
+- The cartridge entry stays at `0x80000400` and the main image starts at `0x80001E40`. The loader and main code have separate RAM limits. The linker first preserves 16-byte object alignment. When space is tight it can reclaim verified zero padding between C objects, keeping instructions on four-byte boundaries and assembly units on 16-byte boundaries.
+- The unmodified main code region has 1,240 bytes outside the indexed functions, including alignment. This is an upper bound on net growth. If an edit exceeds available RAM, reduce code size in the same region. Shrinking another function can help.
+- Initialized data, constant pools, uninitialized storage and resources keep their mapped locations. Some literal values and pointer fields have additional checks. References encoded as raw numbers or in external files do not acquire relocation records automatically.
+- The main image must still unpack to 974,528 bytes and fit in its 530,704-byte cartridge slot when compressed. Free space in the compressed slot cannot increase the code space in RAM.
+
+For comparison, [Ocarina of Time](https://github.com/zeldaret/oot) and [Majora's Mask](https://github.com/zeldaret/mm) describe limits on which parts can move. [Mario Kart 64's linker script](https://github.com/n64decomp/mk64/blob/master/mk64.ld) checks that major memory regions fit without overlapping.
 
 ## What the mod target checks
 
-Both build targets read the same verified private inputs and run the same linker checks. The matching build recreates the original stream exactly. The mod build uses an alternative match search in [the compressor](../tools/lzh.py) to make room for edits. It leaves the resource directory at its original offsets and fills any unused end of the packed slot with zeros.
+Both build targets require the same verified private inputs. The matching build recreates the original stream exactly. The mod build uses an alternative match search in [the compressor](../tools/lzh.py) to make room for edits. It leaves the resource directory at its original offsets and fills any unused end of the packed slot with zeros.
 
-Before saving, the builder runs the compiled decoder in a bounded MIPS emulator and compares its result with the modified program. It uses [ipl3checksum](https://github.com/Decompollaborate/ipl3checksum) to recalculate the two cartridge header check words. The [output map](../tools/cartridge.py) marks these bytes separately.
+Before saving, the builder runs the compiled loader in a bounded MIPS emulator from the entry stub until it reaches the new address of the main routine. It compares all unpacked bytes with the linked program, then uses [ipl3checksum](https://github.com/Decompollaborate/ipl3checksum) to recalculate the two cartridge header check words. The [output map](../tools/cartridge.py) marks these bytes separately.
 
-These checks establish that the edited image fits and unpacks correctly. They cannot establish that the whole game boots, plays correctly or runs on real hardware. Keep your ROMs, extracted inputs and saves private.
+The [relocation test](../tests/mod_cases.py) exercises the affected calls and tables with specific edits. These checks cannot establish that an arbitrary mod plays correctly or runs on real hardware. Keep your ROMs, extracted inputs and saves private.

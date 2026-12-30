@@ -34,7 +34,7 @@ After setup, both build targets work offline with the verified input bundle. You
 
 The default build writes the ROM only if its full SHA-256 matches the value above. `make verify` also checks every indexed function and compares all cartridge bytes with your original. This extra check needs the original ROM again.
 
-**Custom builds** require each function to keep its compiled size and position. Some instruction pairs must also stay in place. The edited data and compressed program must fit the current layout. The build runs the compiled loader's decoder on the new program and calculates fresh N64 header checksums. See [a tested example and the limits](docs/modding.md).
+**Custom builds** let existing C functions grow, shrink and move. `make mod` updates code references and lists the new addresses in `build/mod-functions.tsv`. Data and resource locations stay fixed. The edited code must fit in RAM and the compressed program must fit its cartridge slot. See [two tested examples and the limits](docs/modding.md).
 
 ## What comes from source
 
@@ -55,7 +55,7 @@ The [private bundle](docs/build.md#contents-of-the-private-bundle) supplies 73,5
 ## Explore the project
 
 - [Build and troubleshooting](docs/build.md) covers setup, inputs, output maps and checks.
-- [Modding](docs/modding.md) walks through an edit to the player's full-health value.
+- [Modding](docs/modding.md) covers editing the player's full-health value and resizing a function.
 - [Verification](docs/verification.md) explains the IDO link, MIPS tests and analysis tools.
 - [Worked example](docs/example.md) follows one function through a matching build.
 - [Research notes](docs/facts.md) record evidence, unresolved questions and alternative interpretations.

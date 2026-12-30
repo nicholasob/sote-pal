@@ -64,11 +64,11 @@ This is a local data requirement. A shared bundle would also work on another com
 
 `make` compiles the project, links all objects with IDO `ld -r`, [places the sections](../tools/ido_order.py) at PAL addresses and [recompresses the main program](../tools/lzh.py). It verifies the complete cartridge hash before replacing `build/linked.z64`. `build/linked.o` is the intermediate relocatable object. `build/linked.tsv` identifies the source of each output range.
 
-`make mod` writes the corresponding `mod` files. See [Modding](modding.md) for a tested edit and the current layout limits. The two builds never share an output filename.
+`make mod` writes `build/mod.z64`, `build/mod.o` and `build/mod.tsv`. It also writes `build/mod-functions.tsv` with the original and new RAM addresses and byte counts of each function. Look up a function by its original ID, even after it moves. See [Modding](modding.md) for examples and layout limits.
 
 `make verify` uses a separate path. It reads the original ROM, checks each indexed function and the entry, generates `build/rebuilt.elf`, reads it back and compares the entire rebuilt cartridge with the original. It can run with installed tools and the original, even without `pal-inputs.bin`. See [Verification](verification.md).
 
-In each TSV report, `ROM` gives cartridge offsets and `RAM` gives addresses after decompression. Both views include the main program. Count them separately. Uninitialized storage occupies RAM only. The build checks its layout with object symbols and compiler listings.
+In each range report (`linked.tsv`, `mod.tsv` or `rebuilt.tsv`), `ROM` gives cartridge offsets and `RAM` gives addresses after decompression. Both views include the main program. Count them separately. Uninitialized storage occupies RAM only. The build checks its layout with object symbols and compiler listings.
 
 ## Troubleshooting
 

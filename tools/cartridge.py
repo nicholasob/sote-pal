@@ -7,7 +7,7 @@ import tempfile
 
 import rom
 from lzh import compress, main_block
-from rom import BOOT, BOOT_DATA, MAIN, CODE_END, MAIN_END, ROM_HASH, ROM_SIZE, run_decoder
+from rom import BOOT, BOOT_DATA, MAIN, CODE_END, MAIN_END, ROM_HASH, ROM_SIZE
 
 HEADER_SIZE = 0x1000
 MAIN_OFFSET = HEADER_SIZE + (MAIN - BOOT)
@@ -164,7 +164,7 @@ def program(layout, linked, data):
     return bytes(buf)
 
 
-def assemble(layout, linked, assets, *, mod=False):
+def assemble(layout, linked, assets, *, mod=False, main_entry=None):
     """Rebuild the loader and packed main program from the linked sections."""
     if len(assets.prefix) != HEADER_SIZE or len(assets.suffix) != CART_SIZE - NEXT_OFFSET:
         raise ValueError("incorrect external cartridge extent")
@@ -180,7 +180,9 @@ def assemble(layout, linked, assets, *, mod=False):
             raise ValueError(f"modified program exceeds the packed PAL slot by {-room} bytes")
         print(f"Packed {len(block)} bytes with {room} bytes free in the main program slot")
         body = b"".join((assets.prefix, loader, block, bytes(room), assets.suffix))
-        if run_decoder(body) != main:
+        if main_entry is None:
+            raise ValueError("missing mod entry point")
+        if rom.run_loader(body, main_entry) != main:
             raise ValueError("the compiled loader could not reproduce the modified program")
         return update_checksum(body)
     block = main_block(main)

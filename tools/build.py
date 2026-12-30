@@ -129,8 +129,19 @@ def text_runs(plan):
         yield cursor, hi
 
 
+def function_ranges(path, elf):
+    """IDO ld -r clears global function sizes. Read them from each input."""
+    index = elf.get_section_index(".text")
+    functions = check.static_procedures(elf)
+    for symbol in elf.get_section_by_name(".symtab").iter_symbols():
+        if symbol["st_info"]["type"] == "STT_FUNC" and symbol["st_shndx"] == index:
+            if symbol.name in functions:
+                raise ValueError(f"duplicate function {symbol.name} in {path}")
+            functions[symbol.name] = symbol["st_value"], symbol["st_size"]
+    return functions
+
+
 def definitions(path, obj, items, sections, symbols):
-    """IDO ld -r clears global function sizes. Check them in its inputs."""
     if path.endswith(".s"):
         assembly.inspect_object(check, items, obj, symbols, sections.get((path, ".rodata")))
         return
@@ -139,12 +150,7 @@ def definitions(path, obj, items, sections, symbols):
     if issue:
         raise ValueError(issue)
     index = elf.get_section_index(".text")
-    functions = check.static_procedures(elf)
-    for symbol in elf.get_section_by_name(".symtab").iter_symbols():
-        if symbol["st_info"]["type"] == "STT_FUNC" and symbol["st_shndx"] == index:
-            if symbol.name in functions:
-                raise ValueError(f"duplicate function {symbol.name} in {path}")
-            functions[symbol.name] = symbol["st_value"], symbol["st_size"]
+    functions = function_ranges(path, elf)
     expected = {i.symbol: (i.address - items[0].address, i.size) for i in items}
     if functions != expected:
         raise ValueError(f"wrong function names, offsets or sizes in {path}")
@@ -176,18 +182,27 @@ def compile_all(files, models, tool, originals=None):
         return objects, listings
 
 
-def verify_storage(files, objects, listings, symbols, image):
+def verify_storage(files, objects, listings, symbols, image, *, references=None):
     """Check BSS too. No cartridge hash can distinguish a change to its layout."""
-    items, _ = check.inventory(table("items"))
+    units = None
+    data = table("data-units")
+    if references is None:
+        items, _ = check.inventory(table("items"))
+    else:
+        items = {i.id: i for group in files.values() for i in group if i.file != ENTRY}
+        units = {p: g for p, g in files.items() if p.endswith(".s") and p != ENTRY}
+        data = references.resolve(data, image)
     sections = check.mapping(table("sections"), [], items, image, table("alignment"),
-                             buffers=table("buffers"), data_units=table("data-units"))
+                             asm_units=units, buffers=table("buffers"), data_units=data)
+    if references is not None:
+        sections.entrypoints = {i.symbol: i.address for i in items.values()}
     for (path, group), obj, listing in zip(files.items(), objects, listings, strict=True):
         if path.endswith(".c"):
             check.linked_storage(path, obj, listing, group, sections, symbols, image)
     return sections
 
 
-def collect(plan, files, placed):
+def collect(plan, files, placed, *, references=None):
     """Prove that every mapped byte was supplied once by the linker."""
     body = bytearray(MAIN_END - BOOT)
     used = bytearray(len(body))
@@ -201,7 +216,8 @@ def collect(plan, files, placed):
             if not group or group[0].address != addr:
                 raise ValueError(f"wrong linked text address for {path}")
             size = group[-1].address + group[-1].size - addr
-            if len(data) != ((size + 15) & ~15):
+            expected = size if references is not None else (size + 15) & ~15
+            if len(data) != expected:
                 raise ValueError(f"wrong linked text extent for {path}")
             if any(data[size:]):
                 raise ValueError(f"nonzero code alignment in {path}")
@@ -227,11 +243,14 @@ def collect(plan, files, placed):
             raise ValueError(f"nonzero bytes in gap at {address:08X}")
     # Verify the linker's absolute names in the generated instructions.
     items = {i.id: i for group in files.values() for i in group if i.file != ENTRY}
-    check.linker_addresses(table("addresses"), body, items)
+    rows = table("addresses")
+    if references is not None:
+        rows = references.resolve(rows, body)
+    check.linker_addresses(rows, body, items)
     return result
 
 
-def placements(files, objects, sections, symbols, plan, tool):
+def placements(files, objects, sections, symbols, plan, tool, *, mod=False):
     if len(objects) != len(files):
         raise ValueError("incomplete set of IDO objects")
     for (path, group), obj in zip(files.items(), objects, strict=True):
@@ -245,16 +264,42 @@ def placements(files, objects, sections, symbols, plan, tool):
         if name not in symbols and not any(lo <= address < lo + size for lo, size in plan.external):
             raise ValueError(f"no source or external input defines {name}")
     elf = link_objects(check, tool, objects)
-    runs = list(text_runs(plan))
-    placed = ido_order.placed(check, elf, list(files), objects, runs, sections, imports, ido_order.TEXT)
+    if mod:
+        runs = [(g[0].address, g[-1].address + g[-1].size) for g in files.values() if g]
+        labels = {e.id: e.address for g in files.values() for e in getattr(g, "entries", ())}
+    else:
+        runs = list(text_runs(plan))
+        labels = None
+    placed = ido_order.placed(check, elf, list(files), objects, runs, sections, imports, ido_order.TEXT,
+                              mod_labels=labels)
     return placed, elf.stream.getvalue()
+
+
+def source_link(files, objects, listings, sections, symbols, plan, tool, assets, *, mod=False):
+    """Link one set of objects, checking storage against the resulting image."""
+    references = None
+    if mod:
+        import mod_layout
+        original, source_plan = files, plan
+        procedures = {path: function_ranges(path, ELFFile(BytesIO(obj)))
+                      for (path, group), obj in zip(files.items(), objects, strict=True)
+                      if group and path.endswith(".c")}
+        files, plan = mod_layout.arrange(original, procedures, sections, table("rom-inputs"))
+        if (plan.external, plan.kinds) != (source_plan.external, source_plan.kinds):
+            raise ValueError("mod layout changed the required external inputs")
+        references = mod_layout.References(original, files, objects)
+    placed, obj = placements(files, objects, sections, symbols, plan, tool, mod=mod)
+    linked = collect(plan, files, placed, references=references)
+    image = cartridge.program(plan, linked, assets.data)
+    verify_storage(files, objects, listings, symbols, image, references=references)
+    return files, plan, linked, obj
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--extract", action="store_true", help="prepare local external inputs and exit")
-    mode.add_argument("--mod", action="store_true", help="build a layout-compatible mod in build/mod.z64")
+    mode.add_argument("--mod", action="store_true", help="relocate edited code and build build/mod.z64")
     args = parser.parse_args()
     if not args.extract and not BUNDLE.is_file():
         raise ValueError("missing build/pal-inputs.bin. Run python tools/setup.py with your own PAL ROM first")
@@ -271,12 +316,12 @@ def main():
     print(f"Compiling {len(files)} source files and linking with IDO", flush=True)
     objects, listings = compile_all(files, models, tool)
     try:
-        placed, obj = placements(files, objects, sections, symbols, plan, tool)
-        linked = collect(plan, files, placed)
-        verify_storage(files, objects, listings, symbols, cartridge.program(plan, linked, assets.data))
+        original = files
+        files, plan, linked, obj = source_link(files, objects, listings, sections, symbols, plan,
+                                               tool, assets, mod=args.mod)
     except ValueError as exc:
         if args.mod:
-            raise ValueError(f"{exc}. Mods must fit the PAL layout. See docs/modding.md") from exc
+            raise ValueError(f"{exc}. See docs/modding.md") from exc
         raise
     for suffix, language in ((".c", "C"), (".s", "assembly")):
         group = [i for path in files if path.endswith(suffix) and path != ENTRY for i in files[path]]
@@ -285,7 +330,11 @@ def main():
     print(f"Placed {sum(map(len, linked.values()))} linked bytes, "
           f"{sum(map(len, assets.data.values()))} external bytes and "
           f"{sum(size for _, size in plan.gaps)} zero bytes in the program image", flush=True)
-    output = cartridge.assemble(plan, linked, assets, mod=args.mod)
+    entry = None
+    if args.mod:
+        import mod_layout
+        entry = mod_layout.main_entry(files)
+    output = cartridge.assemble(plan, linked, assets, mod=args.mod, main_entry=entry)
     digest = sha256(output).hexdigest()
     if not args.mod and digest != rom.ROM_HASH:
         raise ValueError(f"linked cartridge differs, SHA-256 {digest}. Use --mod for intentional changes")
@@ -293,6 +342,9 @@ def main():
     report = cartridge.manifest(plan, assets.data[BOOT_DATA], "IDO", mod=args.mod)
     cartridge.write_verified(BUILD / f"{stem}.o", obj)
     cartridge.write_verified(BUILD / f"{stem}.tsv", report.encode("ascii"))
+    if args.mod:
+        functions = mod_layout.report(original, files)
+        cartridge.write_verified(BUILD / "mod-functions.tsv", functions.encode("ascii"))
     cartridge.write_verified(BUILD / f"{stem}.z64", output)
     print(f"Built build/{stem}.z64, {len(output)} bytes, SHA-256 {digest}")
     print("Custom build. No PAL match claimed." if args.mod else "PAL SHA-256 matches.")

@@ -83,6 +83,33 @@ def loader_parts(results):
     return parts
 
 
+def run_loader(data, main_entry):
+    """Run the edited loader from the cartridge entry to the main handoff."""
+    import unicorn as uc
+    from unicorn import mips_const as reg
+    if main_entry % 4 or not MAIN <= main_entry < CODE_END:
+        raise ValueError("invalid main entry")
+    start, end = struct.unpack_from(">II", data, 0x1E78)
+    if start != 0x1000 + MAIN - BOOT or not start < end <= len(data):
+        raise ValueError("invalid compressed program bounds")
+    if struct.unpack_from(">I", data, start)[0] != MAIN_END - MAIN:
+        raise ValueError("unexpected main image length")
+    vm = uc.Uc(uc.UC_ARCH_MIPS, uc.UC_MODE_MIPS32 | uc.UC_MODE_BIG_ENDIAN)
+    # loadMain clears 4 MiB *after* the output. Stop before executing main.
+    vm.mem_map(0, 0x500000, uc.UC_PROT_READ | uc.UC_PROT_WRITE)
+    vm.mem_protect(0, 0x2000, uc.UC_PROT_ALL)
+    # Unicorn checks execute access to the stop page as well.
+    vm.mem_protect((main_entry - 0x80000000) & ~4095, 4096, uc.UC_PROT_ALL)
+    vm.mem_write(BOOT - 0x80000000, data[0x1000:end])
+    try:
+        vm.emu_start(BOOT, main_entry, timeout=30_000_000)
+    except uc.UcError as error:
+        raise ValueError(f"the edited loader failed ({error})") from error
+    if vm.reg_read(reg.UC_MIPS_REG_PC) != main_entry:
+        raise ValueError(f"the loader did not reach main at {main_entry:08X}")
+    return bytes(vm.mem_read(MAIN - 0x80000000, MAIN_END - MAIN))
+
+
 def run_decoder(data, routines=None):
     # Mirror the loader at 800010C0, stopping on return from its decoder.
     import unicorn as uc

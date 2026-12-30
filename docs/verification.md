@@ -12,6 +12,12 @@ All 23 assembly routines have [C models](os-models/). Eighteen (2,792 bytes) nee
 
 This compiles the C and MIPS sources, links the objects together with IDO `ld -r`, [places the sections](../tools/ido_order.py) and [recompresses the main program](../tools/lzh.py). It uses the extracted data and needs no access to the original ROM or any earlier build. A successful build writes `build/linked.z64` after checking the full PAL SHA-256. `build/linked.o` is the intermediate relocatable object. `build/linked.tsv` identifies the source of each output range. Uninitialized storage (BSS) occupies RAM only. The build checks its layout against compiler listings and object symbols separately because the cartridge hash cannot detect misplaced BSS.
 
+## Check moving code
+
+The [mod build](modding.md) reads procedure sizes from IDO's input objects. The matching build keeps every position and size in [the PAL index](items.tsv). Run `make controls` on unmodified sources to exercise both paths. The [relocation test](../tests/mod_cases.py) edits temporary copies of three C files and moves all 34 functions with recorded instruction sites, including the exception handler. It also swaps two stores within a function without changing its size.
+
+The test compares direct jumps, calls, switch and interrupt tables, callback pointers and code address loads by destination. It runs the edited overlay routine and the loader in bounded MIPS emulation. It checks that a missing relocation, a reused pair and an incorrect instruction fail. This test assumes that these specific edits preserve the order of direct calls in each routine. A normal mod can change those calls.
+
 ## Compare with the original
 
 To verify each function and compare the entire cartridge directly with your ROM, run the checker.

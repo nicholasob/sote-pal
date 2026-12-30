@@ -5,7 +5,7 @@ from rom import BUILD, ROM
 def main():
     outputs = (
         "linked.z64", "linked.tsv", "linked.o",
-        "mod.z64", "mod.tsv", "mod.o",
+        "mod.z64", "mod.tsv", "mod.o", "mod-functions.tsv",
         "rebuilt.z64", "rebuilt.tsv", "rebuilt.elf",
         "main.bin", "pal.bin", "failures.tsv", "draft-failures.tsv", "c-failures.tsv",
     )

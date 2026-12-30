@@ -1,7 +1,7 @@
 """Verify complete instruction ranges from the IDO relocatable linker.
 
-All modes compare the whole text, including alignment, and every mapped
-initialized byte. They differ in what is known about data placement.
+PAL comparisons include the whole text, alignment and every mapped
+initialized byte. Mod builds can reclaim verified zero tails between units.
 """
 from bisect import bisect_right
 from collections import defaultdict
@@ -23,11 +23,12 @@ PROJECTED = "separately placed pieces"
 TEXT = "text with mapped data"
 
 
-def _layout(check, elf, files, inputs, runs, sections, placement):
+def _layout(check, elf, files, inputs, runs, sections, placement, *, mod=False):
     """Keep actual linker offsets and the number of mapped bytes at each one."""
     if placement not in (CONTIGUOUS, ORDERED, PROJECTED, TEXT):
         raise ValueError(f"unknown IDO placement {placement}")
-    if not runs or any((a | b) & 15 or b <= a for a, b in runs):
+    alignment = 4 if mod else 16
+    if not runs or any((a | b) % alignment or b <= a for a, b in runs):
         raise ValueError("merged text bounds are not aligned")
     if any(b > a for (_, b), (a, _) in zip(runs, runs[1:])):
         raise ValueError("merged text runs overlap")
@@ -44,7 +45,7 @@ def _layout(check, elf, files, inputs, runs, sections, placement):
                     limit = start + length
     # Keep all text offsets from ld. The loader, main program and
     # library are separated only by the explicitly unmapped intervals.
-    layout = {".text": []}
+    layout, mapped = {".text": []}, {}
     offset, run = 0, 0
     cursor, end = runs[run]
     for owner, obj in enumerate(inputs):
@@ -54,14 +55,21 @@ def _layout(check, elf, files, inputs, runs, sections, placement):
         if cursor == end and run + 1 < len(runs):
             run += 1
             cursor, end = runs[run]
-        if cursor + part.data_size > end:
+        size = part.data_size
+        if mod:
+            # One destination per input. The linker still sees its full
+            # aligned section. Only verified zero alignment may be omitted.
+            size = end - cursor
+            if size <= 0 or ((size + 15) & ~15) != part.data_size:
+                raise ValueError(f"wrong mod text extent in {files[owner]}")
+            mapped[".text", offset] = size
+        if cursor + size > end:
             raise ValueError(f"merged .text crosses boundary at {end:08X}")
         layout[".text"].append((offset, offset + part.data_size, cursor, owner))
         offset += part.data_size
-        cursor += part.data_size
+        cursor += size
     if cursor != end or run + 1 != len(runs):
         raise ValueError("unexpected merged .text length")
-    mapped = {}
     for key in (".rodata", ".data", ".bss"):
         offset = 0
         parts = []
@@ -185,7 +193,7 @@ def _symbols(check, elf, inputs, layout, mapped):
         raise ValueError("merged private objects changed")
 
 
-def _relocate(elf, layout, imports):
+def _relocate(elf, layout, imports, *, mod_labels=None):
     """Resolve the four MIPS relocation kinds used by these links."""
     data = {k: bytearray(elf.get_section_by_name(k).data()) for k in layout if k != ".bss"}
     symtab = elf.get_section_by_name(".symtab")
@@ -275,21 +283,26 @@ def _relocate(elf, layout, imports):
     # position would show in no instruction. Its name states the address.
     for index, sym in enumerate(symtab.iter_symbols()):
         label = DATA_NAME.fullmatch(sym.name)
-        if label and isinstance(sym["st_shndx"], int) and address(index, 0) != int(label[1], 16):
-            raise ValueError(f"merged {sym.name} lies at {address(index, 0):08X}")
+        if label and isinstance(sym["st_shndx"], int):
+            expected = int(label[1], 16)
+            if mod_labels and elf.get_section(sym["st_shndx"]).name == ".text":
+                expected = mod_labels.get(sym.name, expected)
+            if address(index, 0) != expected:
+                raise ValueError(f"merged {sym.name} lies at {address(index, 0):08X}")
     return data
 
 
-def placed(check, elf, files, objects, runs, sections, imports, placement):
-    """Yield the actual linked and relocated bytes without consulting PAL."""
+def placed(check, elf, files, objects, runs, sections, imports, placement, *, mod_labels=None):
+    """Relocate IDO's output. With mod labels, runs give one destination per object."""
     if elf["e_type"] != "ET_REL":
         raise ValueError("expected an IDO relocatable object")
     inputs = [ELFFile(BytesIO(obj)) for obj in objects]
-    layout, mapped = _layout(check, elf, files, inputs, runs, sections, placement)
+    layout, mapped = _layout(check, elf, files, inputs, runs, sections, placement,
+                             mod=mod_labels is not None)
     _symbols(check, elf, inputs, layout, mapped)
-    for name, blob in _relocate(elf, layout, imports).items():
+    for name, blob in _relocate(elf, layout, imports, mod_labels=mod_labels).items():
         for lo, hi, addr, owner in layout[name]:
-            if placement == TEXT and name != ".text":
+            if placement == TEXT and (name, lo) in mapped:
                 # Never borrow bytes from the next object to explain IDO's
                 # trailing zeros. No PAL storage is claimed for this tail.
                 stop = lo + mapped[name, lo]
