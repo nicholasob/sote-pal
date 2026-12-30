@@ -46,11 +46,7 @@ The [function index](docs/items.tsv) covers the loader and main CPU program, inc
 | MIPS assembly | 23 | 4,040 |
 | **Total** | **1,179** | **842,080** |
 
-The separate [entry stub](src/os/asm/entry.s) adds 20 bytes. All [23 assembly routines](docs/assembly.tsv) belong to the OS and retain [C models](docs/os-models/) for study and tests. The counts exclude alignment, data, RSP microcode and other packed segments.
-
-The sources also supply **63,361 bytes of initialized data and constants**. The build recompiles the indexed CPU code and recompresses the main program.
-
-The [private bundle](docs/build.md#contents-of-the-private-bundle) supplies 73,539 bytes of [external data and microcode](docs/rom-inputs.tsv), the cartridge header, platform boot code and files after the packed program. A checkout alone lacks the game data needed to reproduce PAL. Anyone with a copy of the extracted bundle has the same build inputs, so protect it like the ROM.
+The 23 [assembly routines](docs/assembly.tsv) are low-level system code. Setup extracts the game's data from your ROM into [`build/pal-inputs.bin`](docs/build.md#contents-of-the-private-bundle). Keep that file private, like the ROM.
 
 ## Explore the project
 

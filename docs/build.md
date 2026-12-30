@@ -45,7 +45,7 @@ Installing or repairing tools may require a network connection. To prepare tools
 | Resource files and remaining cartridge content | 12,041,392 |
 | **Total** | **12,119,027** |
 
-The bundle omits the indexed CPU instructions and the original packed main program. It is enough to reconstruct the game **together with the sources**. Do not share it. The build has no account, license server or ownership token.
+The bundle omits the indexed CPU instructions, the 63,361 bytes of initialized data and constants that the sources supply, and the original packed main program. It is enough to reconstruct the game **together with the sources**. Do not share it. The build has no account, license server or ownership token.
 
 ### What a fresh checkout can build
 
