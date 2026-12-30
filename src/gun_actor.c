@@ -1,0 +1,418 @@
+#include "robot.h"
+#include "turret.h"
+
+/*
+ * The guns of the second list, actors of the kind 'rbgn'. They stay in their place and turn to their target.
+ * guess: all names here.
+ */
+
+#define GUN_OFF 0
+#define GUN_SEARCH 1
+#define GUN_FIRE 2
+#define GUN_FALL 3
+#define GUN_BURN 4
+
+/* Gun.type */
+#define GUN_WITH_BARREL 0       /* two nodes, only the second turns */
+#define GUN_TURNS 1             /* one node turns */
+#define GUN_BUILDING 2          /* no gun, only burns after 'exit' */
+
+#define GUN_RANGE 1800.0f
+#define GUN_HEIGHT 30.0f
+#define GUN_FIRE_STEPS 9
+
+typedef struct Gun {
+    int kind;                   /* the first 0x70 bytes are those of Actor */
+    short id;
+    short flags;                /* 0x06 */
+    Pose pose;                  /* 0x08 */
+    Mat4 matrix;                /* 0x20 */
+    float radius;               /* 0x60 */
+    float hitRadius;
+    float bottom;
+    float top;                  /* 0x6C */
+    Node *bodyNode;             /* 0x70 */
+    Node *barrelNode;           /* 0x74 */
+    Mat4 barrel;                /* 0x78 */
+    Aim aim;                    /* 0xB8 */
+    Vec3 forward;               /* 0xE8, row 1 of the barrel */
+    float fireTime;             /* 0xF4, until the next shot */
+    int state;                  /* 0xF8 */
+    int timer;                  /* 0xFC, frames */
+    int step;                   /* 0x100, in the table of times, or the last frame of the state */
+    int unk104;
+    float health;               /* 0x108 */
+    int type;                   /* 0x10C, GUN_... */
+    Vec3 sparkPlaces[4];        /* 0x110 */
+    int sparks[4];              /* 0x140 */
+} Gun;
+
+/* times between shots */
+float D_800E2C10[GUN_FIRE_STEPS] = { 0.2f, 0.1f, 0.3f, 0.25f, 0.4f, 0.1f, 0.2f, 0.32f, 0.13f };
+/* Kinds of targets. The search stops at the first 0. guess: the size, nothing uses the last three words. */
+int D_800E2C34[7] = { 'ATAT', 'PRBT', 'ATST' };
+Vec3 D_800E2C50 = { -3.0f, 31.5f, 30.0f };  /* where the shots start */
+Vec3 D_800E2C5C = { -3.0f, 27.0f, 30.0f };  /* the same for GUN_TURNS */
+Vec3 D_8018F7A0;                /* where the building burns */
+
+/* Finds the target that is best in front. */
+void func_800858A0(Gun *gun)
+{
+    TargetSearch search;
+
+    mat4GetRow3(gun->matrix, 3, search.position);
+    mat4GetRow3(gun->barrel, 1, search.forward);
+    search.position[2] += GUN_HEIGHT;
+    func_80004E28(&gun->aim, (Target *)gun, search.position, D_800E2C34, GUN_RANGE, -1.0f);
+}
+
+/* A place at the gun, up to 10 away in each direction */
+#define PLACE_NEAR(point, gun) \
+    COPY3(point, (gun)->matrix[3]); \
+    point[2] += GUN_HEIGHT; \
+    SCATTER(point, 20.0)
+
+/* Lets a gun go over to another state. */
+void func_80085924(Gun *gun, int state)
+{
+    int i;
+    Vec3 point;
+
+    gun->state = state;
+    switch (state) {
+    case GUN_OFF:
+        if (gun->type == GUN_BUILDING) {
+            gun->radius = 150.0f;
+            gun->hitRadius = 150.0f;
+            gun->bottom = 0.0f;
+            gun->top = 110.0f;
+        }
+        break;
+    case GUN_SEARCH:
+        gun->timer = 0;
+        break;
+    case GUN_FIRE:
+        gun->timer = 0;
+        gun->step = 0;
+        gun->fireTime = D_800E2C10[0];
+        break;
+    case GUN_FALL:
+        gun->aim.target = 0;
+        gun->timer = 0;
+        gun->step = 50;
+        for (i = 0; i < 1; i++) {
+            PLACE_NEAR(point, gun);
+            func_80064A0C(point, 0, 2, RANDOM() * 8.0f + 6.0);
+            func_800072C0(73, 6, PITCH(0.5, 1.5), 24000, 0);
+        }
+        for (i = 0; i < 1; i++) {
+            PLACE_NEAR(point, gun);
+            SMOKE(point);
+        }
+        gun->top = 18.0f;
+        break;
+    case GUN_BURN:
+        KILL(gun);
+        gun->timer = 0;
+        gun->step = RANDOM() * 40.0f + 40.0f;
+        if (gun->type == GUN_BUILDING) {
+            func_800663D8(gun->sparks, gun->sparkPlaces, 4, 4, gun->timer, 50.0f);
+            vec3Copy(D_8018F7A0, gun->matrix[3]);
+            D_8018F7A0[0] += -45.0 + (RANDOM() - 0.5) * 70.0;
+            D_8018F7A0[1] += -45.0 + (RANDOM() - 0.5) * 70.0;
+            D_8018F7A0[2] += RANDOM() * 100.0f;
+        }
+        break;
+    }
+}
+
+/* Turns the barrel towards the target. */
+void func_80085E40(Gun *gun)
+{
+    Vec3 targetPosition;
+    Vec3 position;
+    Vec3 forward;
+    Vec3 toTarget;
+    /* guess: the same matrix row pointers and turn intermediates in both robots. */
+    float *right;
+    float *heading;
+    float *vertical;
+    Vec3 up;
+    Vec3 side;
+    float turn;
+    float step;
+    float distance;
+    float facing;
+    float *direction;
+    float *axis;
+    float elapsed;
+
+    elapsed = D_80190068;
+    if (elapsed > 0.1f) {
+        elapsed = 0.1f;
+    }
+    mat4GetRow3(gun->matrix, 3, position);
+    mat4GetRow3(gun->barrel, 1, forward);
+    position[2] += GUN_HEIGHT;
+    if (gun->aim.target != 0) {
+        mat4GetRow3(gun->aim.target->matrix, 3, targetPosition);
+        vec3AddScaled(targetPosition, targetPosition, gun->aim.distance * 0.1f, gun->aim.target->matrix[1]);
+        targetPosition[2] += gun->aim.target->bottom + (gun->aim.target->top - gun->aim.target->bottom) / 2;
+        SUBTRACT3(toTarget, targetPosition, position);
+        distance = vec3Length(toTarget);
+        gun->aim.distance = distance;
+        vec3Normalize(toTarget);
+        facing = vec3Dot(forward, toTarget);
+        gun->aim.facing = facing;
+    }
+    axis = gun->forward;
+    side[0] = axis[1];
+    side[1] = -axis[0];
+    side[2] = 0.0f;
+    vec3Cross(up, side, axis);
+    vec3Normalize(up);
+    vec3Normalize(side);
+    step = elapsed * 3.0f;
+    vec3Scale(up, step, up);
+    vec3Scale(side, step, side);
+    if (gun->aim.distance > GUN_RANGE || gun->aim.target == 0) {
+        gun->aim.target = 0;
+        gun->aim.distance = GUN_RANGE;
+        gun->aim.facing = 0.5f;
+        vec3Copy(toTarget, forward);
+        toTarget[0] = -toTarget[0];
+        toTarget[1] = -toTarget[1];
+    }
+    direction = gun->aim.direction;
+    COPY3(direction, toTarget);
+    toTarget[2] = 0.0f;
+    turn = gun->forward[0] * toTarget[1] - gun->forward[1] * toTarget[0];
+    vec3Scale(side, turn, side);
+    gun->forward[0] = gun->forward[0] + up[0];
+    gun->forward[1] = gun->forward[1] + up[1];
+    gun->forward[2] = gun->forward[2] + up[2];
+    gun->forward[0] -= side[0];
+    gun->forward[1] -= side[1];
+    gun->forward[2] -= side[2];
+    vec3Normalize(gun->forward);
+    gun->forward[2] = 0;
+    right = gun->barrel[0];
+    right[0] = gun->forward[1];
+    right[1] = -gun->forward[0];
+    right[2] = 0.0f;
+    heading = gun->barrel[1];
+    heading[0] = gun->forward[0];
+    heading[1] = gun->forward[1];
+    heading[2] = gun->forward[2];
+    vertical = gun->barrel[2];
+    vertical[0] = 0.0f;
+    vertical[1] = 0.0f;
+    vertical[2] = 1.0f;
+}
+
+/* Fires one shot. */
+#define FIRE(gun, start) \
+    func_800324B0(mats.m, start, 0, 1.0f, 1000.0f, 60.0f, 1.0f, 0x42, (Actor *)gun); \
+    vec3Copy(mats.other[3], start)
+
+/* One frame of a gun, before all have moved. */
+void func_80086158(Gun *gun)
+{
+    MatrixPair mats;
+    /* guess: the two effects use a common size and sound pitch local. */
+    float size;
+    float *muzzle;
+    float pitch;
+    Pose pose;
+    Vec3 point;
+
+    if (gun->type == GUN_BUILDING) {
+        if (gun->state != GUN_BURN) {
+            return;
+        }
+        if (!(func_800B9750() & 3)) {
+            COPY3(point, gun->matrix[3]);
+            point[0] += (RANDOM() - 0.5) * 150.0;
+            point[1] += (RANDOM() - 0.5) * 150.0;
+            point[2] += RANDOM() * 100.0f;
+            size = RANDOM() * 20.0f + 10.0;
+            func_80064A0C(point, 0, 2, size);
+            point[0] += (RANDOM() - 0.5) * 15.0;
+            point[1] += (RANDOM() - 0.5) * 15.0;
+            point[2] += (RANDOM() - 0.5) * 10.0;
+            size = RANDOM() * 20.0f + 10.0;
+            func_80064A60(point, 0, 2, size, 0.5f, 10, 10, 10, 150, 0);
+            pitch = PITCH(0.5, 1.5);
+            func_800072C0(72, 6, pitch, 32000, 0);
+        }
+        gun->timer++;
+        COPY3(point, D_8018F7A0);
+        func_800666DC(point, gun->sparks, gun->sparkPlaces, 4, gun->timer, 16, gun, 9);
+        if (gun->timer > gun->step) {
+            func_80085924(gun, GUN_BURN);
+        }
+        return;
+    }
+    switch (gun->state) {
+    case GUN_OFF:
+        break;
+    case GUN_SEARCH:
+        if (!(++gun->timer & 15)) {
+            func_800858A0(gun);
+        }
+        if (gun->aim.target != 0 && gun->aim.distance <= GUN_RANGE) {
+            func_80085924(gun, GUN_FIRE);
+        }
+        break;
+    case GUN_FIRE:
+        if (!(++gun->timer & 15)) {
+            func_800858A0(gun);
+        }
+        if (gun->aim.target == 0 || gun->aim.distance > GUN_RANGE) {
+            func_80085924(gun, GUN_SEARCH);
+        } else {
+            gun->fireTime -= D_80190068;
+            if (gun->fireTime <= 0.0f && gun->aim.distance <= 1750.0f && gun->aim.facing >= 0.866f) {
+                gun->step++;
+                if (gun->step >= GUN_FIRE_STEPS) {
+                    gun->step = 0;
+                }
+                gun->fireTime = D_800E2C10[gun->step];
+                mat4Copy(mats.m, gun->barrel);
+                vec3Copy(mats.m[3], gun->matrix[3]);
+                func_800105F8(mats.m, &pose);
+                pose.angles[0] += RANDOM_SIGNED() * (6.0f / DIFFICULTY);
+                pose.angles[1] = 0.0f;
+                func_80010B54(mats.m, &pose);
+                func_80010F10(mats.other);
+                if (gun->type == GUN_TURNS) {
+                    mats.m[3][2] -= 2.75;
+                    FIRE(gun, D_800E2C5C);
+                } else {
+                    FIRE(gun, D_800E2C50);
+                }
+                mat4PreMultiply(mats.m, mats.other);
+                muzzle = mats.m[3];
+                func_8000743C(10, 4, 0.25f, 30000, muzzle, 0);
+                func_800649A8(muzzle, 0, 3, 1.0f, 0.2f);
+            }
+        }
+        break;
+    case GUN_FALL:
+        gun->timer++;
+        if (!(func_800B9750() & 3)) {
+            PLACE_NEAR(point, gun);
+            size = RANDOM() * 8.0f + 6.0;
+            func_80064A0C(point, 0, 2, size);
+            pitch = PITCH(0.5, 1.5);
+            func_800072C0(73, 6, pitch, 24000, 0);
+        }
+        if (func_800B9750() & 4) {
+            PLACE_NEAR(point, gun);
+            SMOKE(point);
+        }
+        if (gun->timer > gun->step) {
+            func_80085924(gun, GUN_BURN);
+        }
+        break;
+    case GUN_BURN:
+        break;
+    }
+}
+
+/* Turns a gun after all have moved. */
+void func_80086C68(Gun *gun)
+{
+    int state;
+
+    if (gun->type != GUN_BUILDING) {
+        state = gun->state;
+        if (state == GUN_SEARCH || state == GUN_FIRE) {
+            /* guess: the regular update treats search and fire separately.
+             * The shared turn leaves no observable search-only action. */
+            if (state == GUN_SEARCH) {
+            }
+            func_80085E40(gun);
+        }
+    }
+}
+
+/* Places the nodes of a gun. */
+void func_80086CB0(Gun *gun)
+{
+    Mat4 m;
+
+    switch (gun->type) {
+    case GUN_WITH_BARREL:
+        if (gun->barrelNode != 0) {
+            func_80011378(gun->barrelNode, gun->barrel);
+        }
+        if (gun->bodyNode != 0) {
+            func_80011378(gun->bodyNode, gun->matrix);
+        }
+        break;
+    case GUN_TURNS:
+        if (gun->bodyNode != 0) {
+            mat4Copy(m, gun->barrel);
+            vec3Copy(m[3], gun->matrix[3]);
+            func_80011378(gun->bodyNode, m);
+        }
+        break;
+    case GUN_BUILDING:
+        if (gun->bodyNode != 0) {
+            HIDE_NODE(gun->bodyNode);
+        }
+        if (gun->barrelNode != 0) {
+            HIDE_NODE(gun->barrelNode);
+        }
+        break;
+    }
+}
+
+/* What a gun does with a message. */
+void func_80086D9C(Gun *gun, void *message, void *sameMessage)
+{
+    Actor *sender;
+    int answer[2];
+    Vec3 place;
+
+    switch (*(int *)message) {
+    case 'shot':
+        if (gun->type == GUN_BUILDING) {
+            return;
+        }
+        if (gun->health > 0.0f) {
+            gun->health -= ((ShotMessage *)sameMessage)->strength;
+            sender = ((ShotMessage *)message)->sender;
+            if (((ShotMessage *)message)->flags & SHOT_BY_PLAYER) {
+                if (func_800266CC(KIND_SPEEDER, 0) == sender) {
+                    answer[0] = 'frnd';
+                }
+                func_80026744(sender, answer);
+            }
+            vec3Copy(place, ((ShotMessage *)message)->position);
+            if (func_800266CC(KIND_SPEEDER, 0) == sender) {
+                func_800072C0(75, 6, PITCH(0.75, 1.25), 24000, 0);
+            } else {
+                func_8000743C(75, 6, PITCH(0.25, 0.75), 32000, place, 0);
+            }
+        }
+        break;
+    case 'wake':
+        if (gun != 0) {
+            gun->flags &= ~TARGET_IGNORED;
+        }
+        break;
+    case 'exit':
+        if (gun->type == GUN_BUILDING) {
+            func_80085924(gun, GUN_BURN);
+        }
+        break;
+    }
+    if (gun->state != GUN_OFF && gun->state != GUN_BURN && gun->health <= 0.0f) {
+        func_80085924(gun, GUN_FALL);
+        if (gun->barrelNode != 0) {
+            HIDE_NODE(gun->barrelNode);
+        }
+    }
+}

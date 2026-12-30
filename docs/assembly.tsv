@@ -1,0 +1,24 @@
+id	label	model	file
+func_800BE520			src/os/asm/dcache_invalidate.s
+func_800BF320			src/os/asm/dcache_all.s
+func_800C2010			src/os/asm/dcache_writeback.s
+func_800C3510			src/os/asm/count.s
+func_800C4BE0			src/os/asm/interrupt.s
+func_800C4C00			src/os/asm/interrupt.s
+func_800C4C60			src/os/asm/exception.s
+func_800C51B8			src/os/asm/exception.s
+func_800C52A0			src/os/asm/exception.s
+func_800C5330			src/os/asm/exception.s
+func_800C5378			src/os/asm/exception.s
+func_800C5388	D_800C54C8	threadReturn	src/os/asm/exception.s
+func_800C5510			src/os/asm/tlb_probe.s
+func_800C85A0			src/os/asm/mask.s
+func_800C9830			src/os/asm/status.s
+func_800C9840			src/os/asm/status.s
+func_800C9850			src/os/asm/fpcsr.s
+func_800C9900			src/os/asm/icache_invalidate.s
+func_800C9980			src/os/asm/tlb_debug.s
+func_800C9A80			src/os/asm/bzero.s
+func_800C9B30			src/os/asm/bcopy.s
+func_800CEC50			src/os/asm/compare.s
+func_800CEC60			src/os/asm/cause.s

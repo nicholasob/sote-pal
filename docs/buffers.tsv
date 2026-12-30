@@ -1,0 +1,4 @@
+file	field	storage
+src/sound_driver.c	0x800D1208	src/yield_buffers.c
+src/render_frame.c	0x800E9058	src/render_frame.c
+src/render_frame.c	0x800E9070	src/yield_buffers.c
