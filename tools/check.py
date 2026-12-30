@@ -17,10 +17,11 @@ import tempfile
 import threading
 import time
 
-from rom import BOOT, BUILD, CODE_END, MAIN, MAIN_HASH, ROOT, decode, image, loader_parts, original
+from rom import (BOOT, BUILD, CODE_END, MAIN, MAIN_HASH, ROOT, decode, dependency_error, image,
+                 loader_parts, original, output_path)
 
 # A clean checkout can display the command list before setup installs wheels.
-MISSING_MODULE = None
+PACKAGE_ERROR = None
 try:
     from export import disasm
     import assembly
@@ -32,10 +33,10 @@ try:
     from elftools.elf.elffile import ELFFile
     from elftools.common.exceptions import ELFError
     from rabbitizer import Instruction
-except ModuleNotFoundError as error:
-    if __name__ != "__main__" or error.name not in ("rabbitizer", "elftools", "unicorn"):
+except ImportError as error:
+    if __name__ != "__main__":
         raise
-    MISSING_MODULE = error.name
+    PACKAGE_ERROR = dependency_error(error)
 
 INDEX = ROOT / "docs/items.tsv"
 FLAGS = ["-non_shared", "-G", "0", "-mips2", "-O2", "-Wab,-r4300_mul", "-c"]
@@ -1201,8 +1202,8 @@ def main():
     mode.add_argument("--os", action="store_true", help="compare memory operations and thread queues in MIPS emulation")
     mode.add_argument("--cpu", action="store_true", help="compare processor operations with simulated hardware")
     args = parser.parse_args()
-    if MISSING_MODULE:
-        raise ValueError(f"missing {MISSING_MODULE}. Run python tools/setup.py first")
+    if PACKAGE_ERROR:
+        raise ValueError(PACKAGE_ERROR)
     if args.rom:
         args.rebuild = True
     if args.entry and (args.c_only or args.rebuild or args.items or len(args.draft or []) > 1):
@@ -1529,7 +1530,7 @@ def main():
         report = BUILD / ("draft-failures.tsv" if args.draft else
                           "c-failures.tsv" if args.c_only else "failures.tsv")
         stack_only = []
-        with report.open("w", encoding="utf-8") as out:
+        with output_path(report).open("w", encoding="utf-8") as out:
             print("id\tfile\treason", file=out)
             for index, r in enumerate(failures):
                 detail, only_offsets = failure_detail(r, memory)
@@ -1553,9 +1554,7 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except ModuleNotFoundError as error:
-        if error.name not in ("rabbitizer", "elftools", "unicorn", "ipl3checksum"):
-            raise
-        sys.exit(f"check: missing {error.name}. Run python tools/setup.py --tools-only")
+    except ImportError as error:
+        sys.exit(f"check: {dependency_error(error)}")
     except (OSError, ValueError, KeyError) as e:
         sys.exit(f"check: {e}")

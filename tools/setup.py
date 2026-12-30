@@ -70,14 +70,37 @@ def compiler():
         (Path(temp) / "checked").rename(IDO)
 
 
+def usable(dest):
+    # Check the APIs used by the build in a fresh interpreter. A global
+    # package or a previously loaded extension could mask a broken wheel.
+    probe = """import sys
+sys.path.insert(0, sys.argv[1])
+from rabbitizer import Instruction
+from elftools.elf.elffile import ELFFile
+from unicorn import Uc, mips_const
+from ipl3checksum import calculateChecksumAutodetect
+"""
+    result = subprocess.run([sys.executable, "-I", "-S", "-B", "-c", probe, str(dest)],
+                            capture_output=True, timeout=30)
+    if result.returncode:
+        detail = result.stderr.decode(errors="replace").strip().splitlines()
+        print(detail[-1] if detail else "Python package check failed", file=sys.stderr)
+        return False
+    return True
+
+
 def packages():
     dest = TOOLS / "python"
-    installed = {f"{d.name.lower()}=={d.version}" for d in distributions(path=[str(dest)])}
+    installed = {f"{d.name.lower()}=={d.version}" for d in distributions(path=[str(dest)]) if d.name}
     if set(REQUIREMENTS.read_text(encoding="ascii").splitlines()) <= installed:
-        return
+        if usable(dest):
+            return
+        print("Repairing Python packages in toolchain/python", flush=True)
     subprocess.run([sys.executable, "-m", "pip", "install", "--only-binary=:all:",
                     "--disable-pip-version-check", "--upgrade", "--target", str(dest),
                     "-r", str(REQUIREMENTS)], check=True, timeout=300)
+    if not usable(dest):
+        raise ValueError("cannot load packages from toolchain/python. Move that directory aside and retry setup")
 
 
 def main():

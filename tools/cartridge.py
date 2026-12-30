@@ -15,6 +15,8 @@ NEXT_OFFSET = 0x84350
 CART_SIZE = ROM_SIZE
 ENTRY_SIZE = 20
 EXTERNAL_KINDS = ("data", "rsp-code", "rsp-data")
+# Verify both the destinations and the data, including the two ROM slices.
+INPUT_HASH = "2b3c580fdc2b60da75ac449ebadaaf37731cdc4f0f991e3e923d19c554387ac8"
 
 
 @dataclass(frozen=True)
@@ -51,6 +53,30 @@ class Inputs:
     prefix: bytes
     data: dict
     suffix: bytes
+
+
+def bundle(plan, assets):
+    """Do not store any unpacked CPU code or the original compressed main block."""
+    return b"".join([assets.prefix, *(assets.data[a] for a, _ in plan.external), assets.suffix])
+
+
+def inputs(plan, raw):
+    """The two ROM ranges enclose only the explicit, nonzero RAM inputs."""
+    digest = sha256(struct.pack(">I", len(plan.external)))
+    for (address, size), kind in zip(plan.external, plan.kinds, strict=True):
+        digest.update(struct.pack(">II", address, size))
+        digest.update(kind.encode("ascii") + b"\0")
+    digest.update(raw)
+    if digest.hexdigest() != INPUT_HASH:
+        raise ValueError("external inputs differ from PAL, check the bundle and docs/rom-inputs.tsv")
+    pos = HEADER_SIZE
+    parts = {}
+    for address, size in plan.external:
+        parts[address] = raw[pos:pos + size]
+        pos += size
+    if len(raw) - pos != CART_SIZE - NEXT_OFFSET:
+        raise ValueError("input table and bundle disagree")
+    return Inputs(raw[:HEADER_SIZE], parts, raw[pos:])
 
 
 def plan(items, sections, inputs):
@@ -238,8 +264,7 @@ def manifest(layout, header, source="ELF", *, mod=False):
 
 def write_verified(path, body):
     """Replace a generated file only after checking its complete readback."""
-    if path.resolve() == rom.ROM.resolve():
-        raise ValueError(f"refusing to overwrite the input ROM with {path.name}")
+    rom.output_path(path)
     temp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
     try:
         with temp:

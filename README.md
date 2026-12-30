@@ -34,7 +34,7 @@ After setup, both build targets work offline with the verified input bundle. You
 
 The default build writes the ROM only if its full SHA-256 matches the value above. `make verify` also checks every indexed function and compares all cartridge bytes with your original. This extra check needs the original ROM again.
 
-**Custom builds** accept edits that fit the current code, data and compressed program layout. They run the compiled loader's decoder on the new program and calculate fresh N64 header checksums. Read [a tested example and the limits](docs/modding.md) before making changes.
+**Custom builds** require each function to keep its compiled size and position. Some instruction pairs must also stay in place. The edited data and compressed program must fit the current layout. The build runs the compiled loader's decoder on the new program and calculates fresh N64 header checksums. See [a tested example and the limits](docs/modding.md).
 
 ## What comes from source
 
@@ -48,7 +48,9 @@ The [function index](docs/items.tsv) covers the loader and main CPU program, inc
 
 The separate [entry stub](src/os/asm/entry.s) adds 20 bytes. All [23 assembly routines](docs/assembly.tsv) belong to the OS and retain [C models](docs/os-models/) for study and tests. The counts exclude alignment, data, RSP microcode and other packed segments.
 
-The private bundle supplies the cartridge header, platform boot code, [external data and microcode](docs/rom-inputs.tsv), and files after the packed program. The build recompiles the indexed CPU code and recompresses the main program. The repository alone cannot produce a cartridge. Anyone with a copy of the extracted bundle has the same build inputs, so protect it like the ROM.
+The sources also supply **63,361 bytes of initialized data and constants**. The build recompiles the indexed CPU code and recompresses the main program.
+
+The [private bundle](docs/build.md#contents-of-the-private-bundle) supplies 73,539 bytes of [external data and microcode](docs/rom-inputs.tsv), the cartridge header, platform boot code and files after the packed program. A checkout alone lacks the game data needed to reproduce PAL. Anyone with a copy of the extracted bundle has the same build inputs, so protect it like the ROM.
 
 ## Explore the project
 

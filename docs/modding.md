@@ -31,12 +31,21 @@ Revert your edits to return to a matching build. The regular `make` command deli
 
 The current linker preserves PAL addresses. Start with changes to existing scalar values, arithmetic, conditions or constants. Two equivalent-looking C expressions can have different compiled sizes.
 
-- Each indexed function must keep its symbol, position and compiled size.
+- Each indexed function must keep its symbol, position and compiled size. A smaller function also fails this check. Adding a new `.c` or `.s` file under `src/` requires an entry in the project tables.
+- [Absolute addresses](addresses.tsv) and [references to data-only files](data-units.tsv) identify 111 instruction pairs in 34 functions. Even an edit that preserves a function's size can move one of those instructions and fail with `invalid linker address`. Look up the two reported addresses in the `hi` and `lo` columns to find the affected reference.
 - Initialized data, constant pools and uninitialized storage must still fit their mapped locations. Some literal values and pointer fields have additional checks.
 - The main program must still unpack to 974,528 bytes and fit in its 530,704-byte cartridge slot when compressed.
 - Changes that require moving other functions, growing a section or adding resources need additional layout work. The tool reports a failure if the edit does not fit.
 
 A message about function names, offsets or sizes means the generated object no longer fits the index. To inspect a particular function against the original, make your ROM available again and run `python tools/check.py --show ITEM` with the symbol or address from [items.tsv](items.tsv). Keep the original digests and input map intact.
+
+### Why a small change can fail
+
+The [object checks](../tools/build.py) enforce the existing positions and sizes even in mod mode. Free space in the compressed cartridge slot does not give a function more space in RAM.
+
+For example, IDO compiled the random-number routine `func_800B9750` to 128 bytes with either increment above. Inserting `seed ^= 1;` before `if (seed < 0)` grew it to 136 bytes. In that object the next function would begin at `0x800B97D8`, eight bytes past its indexed address. The linker checks rejected the second edit before compression.
+
+Projects that can move code and update its references often call this **shiftable**. [Ocarina of Time](https://github.com/zeldaret/oot) and [Majora's Mask](https://github.com/zeldaret/mm) describe limits on which parts can move. [Mario Kart 64's linker script](https://github.com/n64decomp/mk64/blob/master/mk64.ld) checks that major memory regions fit without overlapping. Supporting that flexibility here would require resolving moved code and data references, including references in external inputs, while preserving the original layout for matching builds.
 
 ## What the mod target checks
 

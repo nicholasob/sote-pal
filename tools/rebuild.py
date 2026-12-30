@@ -7,7 +7,7 @@ import struct
 import tempfile
 
 from elftools.elf.elffile import ELFFile
-from rom import BOOT, MAIN_END, RAM_END
+from rom import BOOT, MAIN_END, RAM_END, output_path
 
 
 # ELF32, big endian. Each run of known bytes has its own load range. No range
@@ -350,6 +350,7 @@ def verified_image(results, sections):
 
 
 def write_elf(path, results, sections):
+    output_path(path)
     data = build_elf(results, sections)
     image = load_elf(data, results, sections)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:

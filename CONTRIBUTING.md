@@ -7,7 +7,13 @@ The default build aims to reproduce the European Nintendo 64 cartridge exactly. 
 - Use a dump from your own cartridge. Do not send ROMs, extracted data, compiler binaries, game assets, memory dumps or disassembler projects in commits, issues or comments.
 - Keep `orig/`, `build/` and `toolchain/` ignored. The extracted `build/pal-inputs.bin` contains most of the cartridge contents. Never attach it to a report or cache it on a public runner.
 - Contribute your own work. Do not use proprietary SDK files or leaked source. Cite public research when it informs a change.
-- Review your staged files with `git diff --cached --stat` and `git diff --cached`. Run `make test` before committing. The repository checks inspect the Git index when available.
+- Review your staged files with `git diff --cached --stat` and `git diff --cached`. Run `make test` before committing and before sharing a branch.
+
+### Before sharing
+
+Use a full Git checkout for the [repository tests](tests/test_repository.py). They check the index and file versions in the locally available commit history, including other branches and tags. A deleted file can still be present in an earlier commit. The tests flag private paths, binary content, Git LFS pointers and some common patterns of encoded data. They cannot identify every possible representation of game data.
+
+Check exactly what you intend to share. A source archive has no Git history to inspect. A shallow checkout can only check the history it has. Review attachments, release archives and build logs separately. If a private file entered the history, keep that history private and prepare a fresh source-only repository.
 
 ## Work on a match
 

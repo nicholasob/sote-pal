@@ -5,15 +5,15 @@ from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
-import struct
 import sys
 
 import rom
 import cartridge
+from cartridge import bundle, inputs
 from rom import BOOT, BOOT_DATA, MAIN, MAIN_END, CODE_END, BUILD, ROOT
 
 # Let argparse handle --help even in a fresh checkout without the toolchain.
-MISSING_MODULE = None
+PACKAGE_ERROR = None
 try:
     import check
     import assembly
@@ -21,44 +21,18 @@ try:
     from ido_linker import external_addresses, link_objects, linker_path
     from sections import DATA_NAME, bss_layout
     from elftools.elf.elffile import ELFFile
-except ModuleNotFoundError as error:
-    if __name__ != "__main__" or error.name not in ("rabbitizer", "elftools", "unicorn"):
+except ImportError as error:
+    if __name__ != "__main__":
         raise
-    MISSING_MODULE = error.name
+    PACKAGE_ERROR = rom.dependency_error(error)
 
 
 BUNDLE = BUILD / "pal-inputs.bin"
-# Authenticate both the destinations and the data, including the two ROM slices.
-INPUT_HASH = "2b3c580fdc2b60da75ac449ebadaaf37731cdc4f0f991e3e923d19c554387ac8"
 ENTRY = "src/os/asm/entry.s"
 
 
 def table(name):
     return check.read_table(ROOT / "docs" / (name + ".tsv"))
-
-
-def bundle(plan, assets):
-    """Do not store any unpacked CPU code or the original compressed main block."""
-    return b"".join([assets.prefix, *(assets.data[a] for a, _ in plan.external), assets.suffix])
-
-
-def inputs(plan, raw):
-    """The two ROM ranges enclose only the explicit, nonzero RAM inputs."""
-    digest = sha256(struct.pack(">I", len(plan.external)))
-    for (address, size), kind in zip(plan.external, plan.kinds, strict=True):
-        digest.update(struct.pack(">II", address, size))
-        digest.update(kind.encode("ascii") + b"\0")
-    digest.update(raw)
-    if digest.hexdigest() != INPUT_HASH:
-        raise ValueError("external inputs differ from PAL, check the bundle and docs/rom-inputs.tsv")
-    pos = cartridge.HEADER_SIZE
-    parts = {}
-    for address, size in plan.external:
-        parts[address] = raw[pos:pos + size]
-        pos += size
-    if len(raw) - pos != cartridge.CART_SIZE - cartridge.NEXT_OFFSET:
-        raise ValueError("input table and bundle disagree")
-    return cartridge.Inputs(raw[:cartridge.HEADER_SIZE], parts, raw[pos:])
 
 
 def extract(plan):
@@ -284,8 +258,8 @@ def main():
     args = parser.parse_args()
     if not args.extract and not BUNDLE.is_file():
         raise ValueError("missing build/pal-inputs.bin. Run python tools/setup.py with your own PAL ROM first")
-    if MISSING_MODULE:
-        raise ValueError(f"missing {MISSING_MODULE}. Run python tools/setup.py first")
+    if PACKAGE_ERROR:
+        raise ValueError(PACKAGE_ERROR)
     BUILD.mkdir(exist_ok=True)
     files, models, sections, symbols, plan = inventory()
     if args.extract:
@@ -327,7 +301,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except ModuleNotFoundError as error:
-        sys.exit(f"build: missing {error.name}. Run python tools/setup.py --tools-only")
+    except ImportError as error:
+        sys.exit(f"build: {rom.dependency_error(error)}")
     except (OSError, ValueError) as error:
         sys.exit(f"build: {error}")

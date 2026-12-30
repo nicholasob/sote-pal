@@ -24,8 +24,19 @@ RAM_END = 0x80400000
 CACHE = BUILD / "main.bin"
 
 
+def dependency_error(error):
+    """Give CLI users a repair command for missing or incompatible local wheels."""
+    name = (error.name or "").split(".")[0]
+    if name not in ("rabbitizer", "elftools", "unicorn", "ipl3checksum"):
+        raise error
+    return f"missing or unusable {name}. Run python tools/setup.py --tools-only"
+
+
 def original():
     if not ROM.is_file():
+        if os.environ.get("SOTE_ROM"):
+            raise ValueError("missing PAL ROM. SOTE_ROM is set but its file is missing. "
+                             "Correct the path or unset SOTE_ROM to use orig/baserom.pal.z64")
         raise ValueError("missing PAL ROM. Put your own NSWP revision 0 dump in "
                          "orig/baserom.pal.z64 or set SOTE_ROM to its path")
     if ROM.stat().st_size != ROM_SIZE:
@@ -34,6 +45,13 @@ def original():
     if len(data) != ROM_SIZE or sha256(data).hexdigest() != ROM_HASH:
         raise ValueError(f"wrong ROM SHA-256. Expected {ROM_HASH} (big-endian PAL revision 0)")
     return data
+
+
+def output_path(path):
+    """Protect an input selected with SOTE_ROM even inside the output tree."""
+    if path.resolve() == ROM.resolve() or (path.is_file() and ROM.is_file() and path.samefile(ROM)):
+        raise ValueError(f"refusing to overwrite the input ROM with {path.name}")
+    return path
 
 
 def loader_parts(results):
@@ -103,6 +121,7 @@ def decode(data, routines=None):
 
 
 def unpack(data):
+    output_path(CACHE)
     main = decode(data)
     BUILD.mkdir(exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=BUILD, delete=False) as f:
@@ -124,9 +143,11 @@ def image(refresh=False):
 if __name__ == "__main__":
     try:
         data = image(refresh=True)
+        output_path(BUILD / "pal.bin").write_bytes(data)
+    except ImportError as error:
+        sys.exit(f"rom: {dependency_error(error)}")
     except (OSError, ValueError) as error:
         sys.exit(f"rom: {error}")
-    (BUILD / "pal.bin").write_bytes(data)
     print(f"NSWP rev 0, {ROM.stat().st_size} bytes, SHA-256 {ROM_HASH}")
     print(f"Unpacked {len(data) - (MAIN - BOOT)} bytes at {MAIN:08X}, SHA-256 {MAIN_HASH}")
     print(f"build/pal.bin spans {BOOT:08X}..{BOOT + len(data):08X} (exclusive)")

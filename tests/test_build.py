@@ -1,6 +1,7 @@
 """Fast checks with synthetic inputs. No ROM, compiler, emulator or network needed."""
-from contextlib import redirect_stdout
-from io import StringIO
+from contextlib import redirect_stderr, redirect_stdout
+import csv
+from io import BytesIO, StringIO
 import os
 from pathlib import Path
 import random
@@ -9,6 +10,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -18,6 +20,7 @@ import cartridge
 import clean
 import lzh
 import rom
+import setup
 
 
 class InputTests(unittest.TestCase):
@@ -47,6 +50,31 @@ class InputTests(unittest.TestCase):
             self.assertFalse((root / "toolchain").exists())
             self.assertFalse((root / "build").exists())
 
+    def test_outdated_override_names_the_setting(self):
+        with tempfile.TemporaryDirectory() as folder:
+            missing = Path(folder) / "missing.z64"
+            with (patch.dict(os.environ, SOTE_ROM=str(missing)), patch.object(rom, "ROM", missing),
+                  self.assertRaisesRegex(ValueError, "missing PAL ROM.*SOTE_ROM is set")):
+                rom.original()
+
+    def test_incomplete_package_has_actionable_diagnostic(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            shutil.copytree(rom.ROOT / "tools", root / "tools", ignore=shutil.ignore_patterns("__pycache__"))
+            packages = root / "toolchain/python"
+            packages.mkdir(parents=True)
+            (packages / "rabbitizer.py").write_text("raise ImportError('incompatible wheel', name='rabbitizer')")
+            (root / "build").mkdir()
+            (root / "build/pal-inputs.bin").touch()
+            for script, option in (("build", []), ("build", ["--mod"]), ("check", ["--rom"])):
+                with self.subTest(script=script, option=option):
+                    cmd = [sys.executable, "-B", "-E", "-S", f"tools/{script}.py", *option]
+                    run = subprocess.run(cmd, cwd=root, capture_output=True, timeout=30, text=True)
+                    self.assertEqual(run.returncode, 1)
+                    self.assertIn("python tools/setup.py --tools-only", run.stderr)
+                    self.assertNotIn("Traceback", run.stderr)
+            self.assertFalse(list((root / "build").glob("*.z64")))
+
     def test_require_exact_revision(self):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder, "input.z64")
@@ -61,6 +89,16 @@ class InputTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "wrong ROM SHA-256"):
                     rom.original()
 
+    def test_analysis_cache_does_not_replace_the_original(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder, "main.bin")
+            cache.write_bytes(b"synthetic cache")
+            with (patch.object(rom, "ROM", Path(folder, "missing.z64")),
+                  patch.object(rom, "CACHE", cache),
+                  self.assertRaisesRegex(ValueError, "missing PAL ROM")):
+                rom.image()
+            self.assertEqual(cache.read_bytes(), b"synthetic cache")
+
     def test_preserve_original_even_if_set_to_an_output(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder, "mod.z64")
@@ -68,6 +106,16 @@ class InputTests(unittest.TestCase):
             with patch.object(rom, "ROM", path):
                 with self.assertRaisesRegex(ValueError, "refusing to overwrite"):
                     cartridge.write_verified(path, b"wrong")
+            self.assertEqual(path.read_bytes(), b"untouched")
+
+    def test_analysis_cache_cannot_replace_input_dump(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "main.bin")
+            path.write_bytes(b"untouched")
+            with (patch.object(rom, "ROM", path), patch.object(rom, "CACHE", path),
+                  patch.object(rom, "BUILD", Path(folder)), patch.object(rom, "decode", return_value=b"cache"),
+                  self.assertRaisesRegex(ValueError, "refusing to overwrite")):
+                rom.unpack(path.read_bytes())
             self.assertEqual(path.read_bytes(), b"untouched")
 
     def test_clean_keeps_private_inputs_and_unrelated_files(self):
@@ -80,6 +128,46 @@ class InputTests(unittest.TestCase):
                 with redirect_stdout(StringIO()):
                     clean.main()
             self.assertEqual({p.name for p in root.iterdir()}, keep)
+
+
+class SetupTests(unittest.TestCase):
+    def test_compiler_archive_is_checked_before_extraction(self):
+        with tempfile.TemporaryDirectory() as folder:
+            dest = Path(folder) / "ido5.3"
+            with (patch.object(setup, "TOOLS", Path(folder)), patch.object(setup, "IDO", dest),
+                  patch.dict(os.environ, SOTE_CC=""), patch.object(setup, "host", return_value="windows"),
+                  patch.object(setup, "urlopen", return_value=BytesIO(b"wrong archive")),
+                  redirect_stdout(StringIO()), self.assertRaisesRegex(ValueError, "archive digest")):
+                setup.compiler()
+            self.assertFalse(dest.exists())
+
+    def test_metadata_alone_does_not_skip_repair(self):
+        with tempfile.TemporaryDirectory() as folder:
+            dest = Path(folder) / "python"
+            (dest / "rabbitizer").mkdir(parents=True)
+            for spec in setup.REQUIREMENTS.read_text(encoding="ascii").splitlines():
+                name, version = spec.split("==")
+                meta = dest / f"{name}-{version}.dist-info"
+                meta.mkdir()
+                (meta / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n\n")
+
+            run = subprocess.run
+            installs = []
+
+            def offline(cmd, **kwargs):
+                if cmd[1:3] != ["-m", "pip"]:
+                    return run(cmd, **kwargs)
+                installs.append(cmd)
+                # The simulated repair leaves the packages unusable.
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with (patch.object(setup, "TOOLS", Path(folder)), patch.object(subprocess, "run", offline),
+                  redirect_stdout(StringIO()), redirect_stderr(StringIO()) as errors,
+                  self.assertRaisesRegex(ValueError, "toolchain/python")):
+                setup.packages()
+            self.assertEqual(len(installs), 1)
+            self.assertIn(str(dest), installs[0])
+            self.assertIn("rabbitizer", errors.getvalue())
 
 
 class CompressionTests(unittest.TestCase):
@@ -130,6 +218,38 @@ class CartridgeTests(unittest.TestCase):
             self.build(bytes(self.slot + 1), b"")
         with self.assertRaisesRegex(ValueError, "compiled loader"):
             self.build(b"packed", b"wrong")
+
+    def layout(self):
+        def table(name):
+            with (rom.ROOT / "docs" / (name + ".tsv")).open(encoding="utf-8", newline="") as stream:
+                return list(csv.DictReader(stream, delimiter="\t"))
+
+        items = [SimpleNamespace(address=int(r["vram"], 16), size=int(r["size"])) for r in table("items")]
+        sections = {(r["file"], r["section"]): (int(r["vram"], 16), int(r["size"])) for r in table("sections")}
+        return cartridge.plan(items, sections, table("rom-inputs"))
+
+    def test_right_length_alone_is_insufficient_for_cached_inputs(self):
+        layout = self.layout()
+        size = len(self.assets.prefix) + sum(n for _, n in layout.external) + len(self.assets.suffix)
+        self.assertEqual(size, 12119027)
+        with self.assertRaisesRegex(ValueError, "external inputs differ"):
+            cartridge.inputs(layout, bytes(size))
+
+    def test_each_private_range_is_required_in_both_modes(self):
+        layout = self.layout()
+        linked = {addr: bytes(size) for addr, size in layout.linked}
+        data = {addr: bytes(size) for addr, size in layout.external}
+        self.assertEqual((len(data), sum(map(len, data.values()))), (27, 73539))
+        for mod in (False, True):
+            for missing in data:
+                remaining = {addr: content for addr, content in data.items() if addr != missing}
+                inputs = cartridge.Inputs(self.assets.prefix, remaining, self.assets.suffix)
+                with self.subTest(mod=mod, missing=hex(missing)):
+                    with self.assertRaisesRegex(ValueError, f"external range at {missing:08X}"):
+                        cartridge.assemble(layout, linked, inputs, mod=mod)
+            for prefix, suffix in ((b"", self.assets.suffix), (self.assets.prefix, b"")):
+                with self.assertRaisesRegex(ValueError, "incorrect external cartridge extent"):
+                    cartridge.assemble(layout, linked, cartridge.Inputs(prefix, data, suffix), mod=mod)
 
     def test_room_is_zero_filled_without_moving_resources(self):
         decoded = self.program[rom.MAIN - rom.BOOT:]

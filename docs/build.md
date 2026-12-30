@@ -31,10 +31,10 @@ The [Makefile](../Makefile) uses `python3` on these hosts. To select a different
 ## What setup does
 
 1. [Validate the dump](../tools/rom.py) against the full file size and SHA-256. A digest identifies the bytes. It cannot establish where someone obtained the file.
-2. [Install dependencies](../tools/setup.py) under the ignored `toolchain/` directory. The downloaded [IDO 5.3 v1.5 archive](https://github.com/decompals/ido-static-recomp/releases/tag/v1.5) must match its pinned SHA-256 before extraction. Python packages install locally from wheels. Setup reuses installed tools. To use an existing trusted IDO installation, set `SOTE_CC` to the absolute path of its `cc` or `cc.exe`, with `ld` or `ld.exe` in the same directory.
-3. [Extract the inputs](../tools/build.py) with the verified PAL decoder. These are actual game files and data. A second digest covers the private bundle together with the ordered addresses, sizes and labels of the [external ranges](rom-inputs.tsv). Both source build modes verify that digest every time.
+2. [Install dependencies](../tools/setup.py) under the ignored `toolchain/` directory. The downloaded [IDO 5.3 v1.5 archive](https://github.com/decompals/ido-static-recomp/releases/tag/v1.5) must match its pinned SHA-256 before extraction. Setup checks the Python package versions and imports the required APIs in an isolated interpreter. It reinstalls missing or unusable packages from wheels. To use an existing trusted IDO installation, set `SOTE_CC` to the absolute path of its `cc` or `cc.exe`, with `ld` or `ld.exe` in the same directory.
+3. [Extract the inputs](../tools/build.py) with the verified PAL decoder. These are actual game files and data. A [second digest](../tools/cartridge.py) covers the private bundle together with the ordered addresses, sizes and labels of the [external ranges](rom-inputs.tsv). Both source build modes verify that digest every time.
 
-Only the first setup needs a network connection for missing tools. To prepare tools separately, run `make tools` or `python tools/setup.py --tools-only`. With the dependencies installed, `make extract` or `python tools/build.py --extract` creates the private bundle offline from the original ROM.
+Installing or repairing tools may require a network connection. To prepare tools separately, run `make tools` or `python tools/setup.py --tools-only`. With the dependencies installed, `make extract` or `python tools/build.py --extract` creates the private bundle offline from the original ROM.
 
 ### Contents of the private bundle
 
@@ -46,6 +46,19 @@ Only the first setup needs a network connection for missing tools. To prepare to
 | **Total** | **12,119,027** |
 
 The bundle omits the indexed CPU instructions and the original packed main program. It is enough to reconstruct the game **together with the sources**. Do not share it. The build has no account, license server or ownership token.
+
+### What a fresh checkout can build
+
+A checkout with tools alone lacks the game-specific data in all three rows above. The published SHA-256 values let the tools compare local files with the expected inputs. Neither the digests nor the address tables provide those bytes.
+
+| Command | Required game input |
+|---|---|
+| `make tools` or `make test` | None. Neither produces a cartridge. |
+| `make setup` or `make extract` | The complete unmodified PAL dump. |
+| `make` or `make mod` | The exact private bundle, verified before compilation. |
+| `make verify` | The complete PAL dump, even when a decoded image is cached. |
+
+This is a local data requirement. A shared bundle would also work on another computer. A successful build establishes that the required data was available, without identifying who supplied it.
 
 ## Build and inspect
 
@@ -61,12 +74,12 @@ In each TSV report, `ROM` gives cartridge offsets and `RAM` gives addresses afte
 
 | Message or symptom | Action |
 |---|---|
-| Missing ROM during setup or verification | Check `SOTE_ROM` and the filename. Paths containing spaces are supported. |
+| Missing ROM during setup or verification | Check `SOTE_ROM` and the filename. If the dump is in `orig/` and an old override is set, use `Remove-Item Env:SOTE_ROM` in PowerShell or `unset SOTE_ROM` in a POSIX shell. |
 | Wrong ROM size or digest | Check your own dump's revision, byte order and size. Renaming a file does not convert it. |
 | Missing `pal-inputs.bin` or the inputs differ from PAL | Restore the intended [input map](rom-inputs.tsv) and run `make extract` with your original. |
 | Missing compiler or linker | Run `make tools`. Check whether `SOTE_CC` points to an incomplete installation. |
 | Missing MSYS runtime | Install Git for Windows and open a fresh terminal. |
-| Missing Python package or unavailable wheel | Use a supported 64-bit interpreter. Run `make tools` with the same Python executable that runs the build. |
+| Missing or unusable Python package | Use a supported 64-bit interpreter. Run `make tools` with the same Python executable that runs the build. If the import still fails, move `toolchain/python` aside and retry. |
 | Cartridge hash differs after an edit | Use `make mod` for intentional changes. For a matching build, run `make check` to locate the first differences. |
 | Build failed but a ROM is still present | The previous successful output may remain. Check the command's exit status and reported hash. |
 
