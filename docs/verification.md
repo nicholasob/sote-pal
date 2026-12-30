@@ -16,7 +16,7 @@ This compiles the C and MIPS sources, links the objects together with IDO `ld -r
 
 The [mod build](modding.md) reads procedure sizes from IDO's input objects. The matching build keeps every position and size in [the PAL index](items.tsv). Run `make controls` on unmodified sources to exercise both paths. The [relocation test](../tests/mod_cases.py) edits temporary copies of three C files and moves all 34 functions with recorded instruction sites, including the exception handler. It also swaps two stores within a function without changing its size.
 
-The test compares direct jumps, calls, switch and interrupt tables, callback pointers and code address loads by destination. It runs the edited overlay routine and the loader in bounded MIPS emulation. It checks that a missing relocation, a reused pair and an incorrect instruction fail. This test assumes that these specific edits preserve the order of direct calls in each routine. A normal mod can change those calls.
+The test compares direct jumps, calls, switch and interrupt tables, callback pointers and code address loads by destination. It runs the edited overlay routine and the loader in bounded MIPS emulation. It rejects a missing half of a relocation pair, a duplicate site, a changed instruction and a wrong linked address. A separate edit deletes a reset entirely. The test checks that the shorter function builds, preserves the old value and writes the new coordinates. Only the test that compares call destinations assumes that these specific edits preserve the order of direct calls in each routine. A normal mod can change those calls.
 
 ## Compare with the original
 

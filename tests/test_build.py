@@ -239,10 +239,20 @@ class ModLayoutTests(unittest.TestCase):
     def test_compact_only_when_necessary_and_keep_assembly_aligned(self):
         units = [("a.c", 0, 20), ("b.c", 16, 12), ("c.s", 32, 8)]
         self.assertEqual(self.fit(units, 48), [("a.c", 0, 20), ("b.c", 20, 12), ("c.s", 32, 8)])
-        with self.assertRaisesRegex(ValueError, "exceeds available RAM"):
+        with self.assertRaisesRegex(ValueError, "main code exceeds its 32-byte region in RAM"):
             self.fit([("a.c", 0, 20), ("b.s", 16, 8)], 32)
-        with self.assertRaisesRegex(ValueError, "exceeds available RAM by 4 bytes"):
+        with self.assertRaisesRegex(ValueError, "region in RAM by 4 bytes after alignment"):
             self.fit([("a.c", 0, 20), ("b.c", 16, 16)], 32)
+
+    def test_code_sizes_separate_loader_from_main_and_count_gaps(self):
+        files = {"first.s": [Procedure("a", rom.BOOT, 20)],
+                 "second.c": [Procedure("b", rom.MAIN, 12), Procedure("c", rom.MAIN + 12, 4)]}
+        with redirect_stdout(StringIO()) as output:
+            mod_layout.report_space(files)
+        loader, main = output.getvalue().splitlines()
+        self.assertIn("Loader instructions use 20 of 3,696", loader)
+        self.assertIn("Main instructions use 16 of 839,712", main)
+        self.assertIn("839,696 bytes include alignment", main)
 
 
 class CartridgeTests(unittest.TestCase):

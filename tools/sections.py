@@ -83,6 +83,7 @@ class SectionMap(dict):
         self.verified_buffers = {}
         self.data_units = {}
         self.data_kinds = {}
+        self.data_names = {}
         self.data_sites = {}
         self.data_words = {}
         self.verified_data = {}
@@ -114,7 +115,8 @@ def bss_layout(sections, gaps, symbols):
     return len(found), sum(n for _, n in found)
 
 
-def mapping(rows, switches, items, memory, alignment=None, asm_units=None, buffers=(), data_units=()):
+def mapping(rows, switches, items, memory, alignment=None, asm_units=None, buffers=(), data_units=(),
+            *, mod=False):
     """Reject ambiguous, overlapping and out-of-image maps before compiling."""
     files = {item.file for item in items.values()}
     # A separate BSS unit needs a pointer and a size from a real task
@@ -219,6 +221,16 @@ def mapping(rows, switches, items, memory, alignment=None, asm_units=None, buffe
                     or WORD.unpack_from(memory, addr - BOOT)[0] != int(word, 16)):
                 raise ValueError(f"wrong bounded word {symbol}")
             sections.data_words[symbol] = file
+            continue
+        # A mod keeps the definitions even if the last use is edited out.
+        # The input objects supply the live relocations in that build.
+        sections.data_names.setdefault(file, set()).add(symbol)
+        if mod:
+            match = DATA_NAME.fullmatch(symbol)
+            base, length = sections.get((file, sections.data_kinds.get(file)), (0, 0))
+            if not match or match[2] or not base <= int(match[1], 16) < base + length:
+                raise ValueError(f"invalid data definition {symbol} in {file}")
+            sections.data_units.setdefault(file, set())
             continue
         hi, lo = int(row["hi"], 16), int(row["lo"], 16)
         match = DATA_NAME.fullmatch(symbol)

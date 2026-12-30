@@ -34,7 +34,7 @@ After setup, both build targets work offline with the verified input bundle. You
 
 The default build writes the ROM only if its full SHA-256 matches the value above. `make verify` also checks every indexed function and compares all cartridge bytes with your original. This extra check needs the original ROM again.
 
-**Custom builds** let existing C functions grow, shrink and move. `make mod` updates code references and lists the new addresses in `build/mod-functions.tsv`. Data and resource locations stay fixed. The edited code must fit in RAM and the compressed program must fit its cartridge slot. See [two tested examples and the limits](docs/modding.md).
+**Custom builds** let existing C functions grow, shrink and move. `make mod` updates code references and lists the new addresses in `build/mod-functions.tsv`. Data and resource locations stay fixed. The edited code must fit its reserved region in RAM and the compressed program must fit its cartridge slot. See [tested examples and the two space limits](docs/modding.md).
 
 ## What comes from source
 

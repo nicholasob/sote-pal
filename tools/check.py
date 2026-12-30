@@ -266,8 +266,7 @@ def initialized_unit(file, obj, listing, sections, memory):
     if set(extents[section]) != {obj.address - origin for obj in objects}:
         raise ValueError(f"anonymous storage in data unit {file}")
     names = {obj.name for obj in objects}
-    expected = {symbol for sites in sections.data_sites.values()
-                for _, _, storage, symbol in sites if storage == file}
+    expected = sections.data_names[file].copy()
     by_name = {obj.name: obj for obj in objects}
     for symbol, owner in sections.data_words.items():
         if owner != file:

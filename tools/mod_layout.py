@@ -42,7 +42,8 @@ def _fit(units, low, high, compact=False):
             yield from _fit(units, low, high, True)
             return
         region = "loader" if low == BOOT else "main"
-        raise ValueError(f"edited {region} code exceeds available RAM by {low - limit} bytes")
+        raise ValueError(f"edited {region} code exceeds its {high - low:,}-byte region in RAM "
+                         f"by {low - limit} bytes after alignment. Reduce compiled {region} code")
     cursor = low
     for path, group in units:
         limit, size, align = latest[path]
@@ -92,87 +93,98 @@ def arrange(files, procedures, sections, inputs):
     return moved, cartridge.plan(items, sections, rows)
 
 
-def _pairs(obj, base):
-    """Yield named HI16/LO16 records in the original input object.
+def _address(upper, lower):
+    """Combine the high immediate with the sign-extended low immediate."""
+    return ((upper << 16) + (lower & 0x7FFF) - (lower & 0x8000)) & 0xFFFFFFFF
 
-    IDO can place several highs before one low. Pair by symbol index, not
-    instruction proximity. The linked instructions are checked separately.
+
+def verify_references(files, objects, sections, symbols, data_units, image):
+    """Check current references to absolute names and data-only definitions.
+
+    A source change can add uses, remove them or change the address offset.
+    Compare the input instructions and their addends with the final image.
+    No PAL instruction positions or counts are needed.
     """
+    from bisect import bisect_right
     from elftools.elf.elffile import ELFFile
+    from sections import ACCESS, DATA_NAME, LOAD, WORD
 
-    elf = ELFFile(BytesIO(obj))
-    rel = elf.get_section_by_name(".rel.text")
-    if not rel:
-        return
-    if (rel["sh_info"] != elf.get_section_index(".text")
-            or rel["sh_link"] != elf.get_section_index(".symtab")):
-        raise ValueError("invalid mod text relocation table")
-    table = elf.get_section_by_name(".symtab")
-    highs = defaultdict(list)
-    for record in rel.iter_relocations():
-        kind, index = record["r_info_type"], record["r_info_sym"]
-        at = base + record["r_offset"]
-        if kind == 5:
-            highs[index].append(at)
-        elif kind == 6 and index in highs:
-            symbol = table.get_symbol(index)
-            pending = highs.pop(index)
-            if symbol["st_shndx"] == "SHN_UNDEF" and symbol["st_info"]["bind"] == "STB_GLOBAL":
-                for hi in pending:
-                    yield symbol.name, hi, at
+    targets = {n: a for n, a in symbols.items() if DATA_NAME.fullmatch(n)}
+    bounds = {}
+    for row in data_units:
+        name, file = row["symbol"], row["storage"]
+        kind = ".rodata" if (file, ".rodata") in sections else ".data"
+        origin, size = sections[file, kind]
+        targets[name] = int(name[2:], 16)
+        bounds[name] = kind, origin, origin + size
 
-
-class References:
-    """Follow cited symbols inside their named users, even after scheduling."""
-    def __init__(self, original, files, objects):
-        self.owners = [(path, i) for path, group in original.items() for i in group]
-        self.items = {i.id: i for group in files.values() for i in group}
-        self.files = files
-        self.objects = dict(zip(files, objects, strict=True))
-        self.pairs = {}
-
-    def resolve(self, rows, image):
-        from sections import ACCESS, address_pair
-
-        result, used = [], set()
-        for row in rows:
-            if row.get("word"):
-                result.append(row)
+    sites = defaultdict(list)
+    for (path, group), obj in zip(files.items(), objects, strict=True):
+        if not group:
+            continue
+        elf = ELFFile(BytesIO(obj))
+        rel = elf.get_section_by_name(".rel.text")
+        if not rel:
+            continue
+        if (rel["sh_info"] != elf.get_section_index(".text")
+                or rel["sh_link"] != elf.get_section_index(".symtab")):
+            raise ValueError(f"invalid text relocations in {path}")
+        table = elf.get_section_by_name(".symtab")
+        names = {i: s.name for i, s in enumerate(table.iter_symbols())
+                 if s.name in targets and s["st_shndx"] == "SHN_UNDEF"}
+        if not names:
+            continue
+        code = elf.get_section_by_name(".text").data()
+        starts = [i.address for i in group]
+        end = starts[-1] + group[-1].size
+        pending, previous, seen = defaultdict(list), {}, set()
+        for rec in rel.iter_relocations():
+            index = rec["r_info_sym"]
+            if index not in names:
                 continue
-            hi, lo = int(row["hi"], 16), int(row["lo"], 16)
-            name = row["symbol"]
-            owner = next(((p, i) for p, i in self.owners
-                          if i.address <= hi < lo < i.address + i.size), None)
-            if owner is None:
-                raise ValueError(f"invalid PAL reference for {name}")
-            path, old = owner
-            if row.get("id", old.id) != old.id:
-                raise ValueError(f"wrong PAL user of {name}")
-            item = self.items[old.id]
-            if path not in self.pairs:
-                pairs = defaultdict(list)
-                for target, a, b in _pairs(self.objects[path], self.files[path][0].address):
-                    pairs[target].append((a, b))
-                self.pairs[path] = pairs
-            form = row.get("form")
-            ops = ACCESS if form is None else (9,) if form == "addiu" else (0x23,)
-            # Prefer the same relative site, then try other relocations to
-            # this name in the same function if the compiler rescheduled it.
-            shift = item.address - old.address
-            expected = hi + shift, lo + shift
-            for a, b in sorted(self.pairs[path][name], key=lambda pair: pair != expected):
-                if (a, b) in used or (a | b) & 3 or not item.address <= a < b < item.address + item.size:
-                    continue
-                try:
-                    address_pair(name, a, b, image, ops, indexed=form == "addu/lw")
-                except ValueError:
-                    continue
-                used.add((a, b))
-                result.append(dict(row, hi=hex(a), lo=hex(b)))
-                break
+            name, kind, offset = names[index], rec["r_info_type"], rec["r_offset"]
+            pc = starts[0] + offset
+            if offset % 4 or pc >= end or pc in seen or kind not in (5, 6):
+                raise ValueError(f"invalid mod relocation for {name} at {pc:08X}")
+            seen.add(pc)
+            raw = WORD.unpack_from(code, offset)[0]
+            linked = WORD.unpack_from(image, pc - BOOT)[0]
+            if raw >> 16 != linked >> 16:
+                raise ValueError(f"changed mod instruction for {name} at {pc:08X}")
+            key = index, bisect_right(starts, pc) - 1
+            if kind == 5:  # R_MIPS_HI16
+                if raw >> 26 != 15:
+                    raise ValueError(f"invalid high instruction for {name} at {pc:08X}")
+                pending[key].append((pc, raw, linked))
+                continue
+
+            # R_MIPS_LO16. IDO may share a LUI across several loads/stores
+            # or list multiple highs before one low in the same function.
+            highs = pending.pop(key, [])
+            if highs:
+                previous[key] = highs[-1]
+            elif key in previous:
+                highs = [previous[key]]
             else:
-                raise ValueError(f"missing valid relocation pair for {name} in {item.symbol} ({path})")
-        return result
+                raise ValueError(f"missing high relocation for {name} at {pc:08X}")
+            op = raw >> 26
+            if op not in ACCESS:
+                raise ValueError(f"invalid low instruction for {name} at {pc:08X}")
+            for hi, before, after in highs:
+                value = (targets[name] + _address(before, raw)) & 0xFFFFFFFF
+                if _address(after, linked) != value:
+                    raise ValueError(f"wrong mod address for {name} at {hi:08X}/{pc:08X}")
+                if name in bounds:
+                    section, start, limit = bounds[name]
+                    if section == ".rodata" and op not in LOAD:
+                        raise ValueError(f"store to read-only {name}")
+                    if not start <= value <= value + ACCESS[op] <= limit:
+                        raise ValueError(f"mod reference outside mapped data for {name} at {pc:08X}")
+                sites[name].append((hi, pc))
+        if pending:
+            index, _ = next(iter(pending))
+            raise ValueError(f"missing low relocation for {names[index]} in {path}")
+    return sites
 
 
 def main_entry(files):
@@ -182,6 +194,14 @@ def main_entry(files):
             if item.id == "func_80019120":
                 return item.address
     raise ValueError("missing main entry function")
+
+
+def report_space(files):
+    """Include required alignment in the gaps. A future edit can change it."""
+    for label, low, high in (("Loader", BOOT, BOOT_DATA), ("Main", MAIN, CODE_END)):
+        size = sum(i.size for group in files.values() for i in group if low <= i.address < high)
+        print(f"{label} instructions use {size:,} of {high - low:,} bytes in RAM. "
+              f"The remaining {high - low - size:,} bytes include alignment.")
 
 
 def report(original, files):

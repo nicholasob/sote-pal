@@ -101,34 +101,112 @@ def run_overlay(items, image):
             raise ValueError("the moved overlay function did not clamp the coordinates")
 
 
-def check_rejections(files, moved, objects, refs, image):
-    """A missing relocation, a reused site or bad instructions must still fail."""
-    row, = [r for r in build.table("data-units") if r["id"] == "func_800077BC"]
-    site, = refs.resolve([row], image)
-    damaged = bytearray(image)
-    struct.pack_into(">I", damaged, int(site["hi"], 16) - rom.BOOT, 0)
-    # Keep the linked bytes intact, remove just the matching ELF relocation.
-    inputs = list(objects)
-    index = list(files).index("src/overlay.c")
-    raw = bytearray(inputs[index])
-    elf = ELFFile(BytesIO(raw))
-    rel = elf.get_section_by_name(".rel.text")
-    offset = int(site["hi"], 16) - moved["src/overlay.c"][0].address
-    at, = [n for n, r in enumerate(rel.iter_relocations()) if r["r_offset"] == offset]
-    struct.pack_into(">I", raw, rel["sh_offset"] + at * rel["sh_entsize"] + 4, 0)
-    inputs[index] = bytes(raw)
-    missing = mod_layout.References(files, moved, inputs)
-    for source, rows, body in ((refs, [row], damaged), (refs, [row, row], image), (missing, [row], image)):
+def remove_reset(tool, files, objects, listings, sections, symbols, plan, assets, original):
+    """An ordinary C edit can remove an instruction pair cited in data-units.tsv."""
+    path = "src/overlay.c"
+    source = rom.ROOT / path
+    text = source.read_text(encoding="utf-8")
+    reset = "    D_800D12C4 = 0;\n    D_800D12CC = 0;"
+    point = "func_800077BC(45, 75);"
+    if text.count(reset) != 1 or text.count(point) != 1:
+        raise ValueError("stale overlay reset example")
+    text = text.replace(reset, "    D_800D12CC = 0;").replace(point, "func_800077BC(100, 90);")
+    inputs, listings = list(objects), list(listings)
+    index = list(files).index(path)
+    inputs[index], listings[index] = build.check.compile_file(source, path, tool, listing=True, variant=text)
+    moved, layout, linked, _ = build.source_link(files, inputs, listings, sections, symbols,
+                                                 plan, tool, assets, mod=True)
+    edited = cartridge.program(layout, linked, assets.data)
+    for group, image, size, state, coords in ((files[path], original, 160, 0, (45, 75)),
+                                             (moved[path], edited, 152, 123, (100, 90))):
+        item, = [i for i in group if i.id == "func_800077D0"]
+        vm = uc.Uc(uc.UC_ARCH_MIPS, uc.UC_MODE_MIPS32 | uc.UC_MODE_BIG_ENDIAN)
+        vm.mem_map(0, 0x400000)
+        vm.mem_write(rom.BOOT - 0x80000000, image)
+        vm.mem_write(0xD12C4, struct.pack(">I", 123))
+        vm.reg_write(reg.UC_MIPS_REG_SP, 0x80200000)
+        vm.reg_write(reg.UC_MIPS_REG_RA, rom.BOOT)
+        vm.emu_start(item.address, rom.BOOT, count=2000)
+        if (item.size != size or vm.reg_read(reg.UC_MIPS_REG_PC) != rom.BOOT
+                or vm.mem_read(0xD12C4, 4) != struct.pack(">I", state)
+                or struct.unpack(">hh", vm.mem_read(0xD12D4, 4)) != coords):
+            raise ValueError("incorrect overlay reset or coordinates in the linked program")
+    print("Mod removed an overlay reset and changed the coordinates. Both versions ran as expected.")
+
+
+def check_rejections(moved, objects, sections, symbols, sites, image):
+    """Distinguish a deleted store from a live instruction with a broken relocation."""
+    path = "src/overlay.c"
+    index = list(moved).index(path)
+    group = moved[path]
+    item, = [i for i in group if i.id == "func_800077BC"]
+    hi, lo = next((a, b) for a, b in sites["D_800D12D4"] if item.address <= a < item.address + item.size)
+    raw = objects[index]
+    rel = ELFFile(BytesIO(raw)).get_section_by_name(".rel.text")
+    positions = {group[0].address + r["r_offset"]: rel["sh_offset"] + n * rel["sh_entsize"]
+                 for n, r in enumerate(rel.iter_relocations())}
+
+    def change(data, offset, value):
+        damaged = bytearray(data)
+        struct.pack_into(">I", damaged, offset, value)
+        return damaged
+
+    cases = (
+        (raw, change(image, hi - rom.BOOT, 0), "changed mod instruction"),
+        (raw, change(image, lo - rom.BOOT, word(image, lo) ^ 1), "wrong mod address"),
+        (change(raw, positions[hi] + 4, 0), image, "missing high relocation"),
+        (change(raw, positions[lo] + 4, 0), image, "missing low relocation"),
+        (change(raw, positions[lo], hi - group[0].address), image, "invalid mod relocation"),
+    )
+    for source, body, reason in cases:
         try:
-            source.resolve(rows, body)
+            mod_layout.verify_references({path: group}, [source], sections, symbols, build.table("data-units"), body)
         except ValueError as exc:
-            if "missing valid relocation pair" not in str(exc):
+            if reason not in str(exc):
                 raise
         else:
-            raise ValueError("mod build accepted an invalid instruction pair")
+            raise ValueError(f"mod build missed {reason}")
+    return len(cases)
+
+
+def moved_sites(files, items, refs, image):
+    """This test edit keeps all 111 original references, including two reordered stores."""
+    from sections import ACCESS, address_pair
+
+    users, used = set(), set()
+    rescheduled = 0
+    for row in build.table("addresses") + build.table("data-units"):
+        if row.get("word"):
+            continue
+        hi, lo = int(row["hi"], 16), int(row["lo"], 16)
+        old, = [i for group in files.values() for i in group if i.address <= hi < lo < i.address + i.size]
+        item = items[old.id]
+        name = row["symbol"]
+        delta = item.address - old.address
+        form = row.get("form")
+        ops = ACCESS if form is None else (9,) if form == "addiu" else (0x23,)
+        for a, b in sorted(refs[name], key=lambda pair: pair != (hi + delta, lo + delta)):
+            if (a, b) in used or not item.address <= a < b < item.address + item.size:
+                continue
+            try:
+                address_pair(name, a, b, image, ops, indexed=form == "addu/lw")
+            except ValueError:
+                continue
+            if not delta or a == hi or b == lo:
+                raise ValueError(f"reference did not move in {old.id}")
+            users.add(item.id)
+            used.add((a, b))
+            rescheduled += a != hi + delta
+            break
+        else:
+            raise ValueError(f"missing test reference to {name} in {item.id}")
+    if (len(users), len(used)) != (34, 111) or rescheduled < 2:
+        raise ValueError("incomplete coverage of recorded instruction sites")
+    return len(users), len(used)
 
 
 def exercise(tool, files, objects, listings, sections, symbols, plan, assets, image):
+    remove_reset(tool, files, objects, listings, sections, symbols, plan, assets, image)
     edits = {
         "src/boot_main.c": [
             ("    src = (int *)address;",
@@ -169,30 +247,14 @@ def exercise(tool, files, objects, listings, sections, symbols, plan, assets, im
         raise ValueError("relocation changed external inputs")
     result = cartridge.program(layout, linked, assets.data)
     items = {i.id: i for group in moved.values() for i in group}
-    refs = mod_layout.References(files, moved, inputs)
-    users = set()
-    sites = rescheduled = 0
-    for table in ("addresses", "data-units"):
-        rows = build.table(table)
-        for before, after in zip(rows, refs.resolve(rows, result), strict=True):
-            if before.get("word"):
-                continue
-            hi, lo = int(before["hi"], 16), int(before["lo"], 16)
-            user, = [i for group in files.values() for i in group if i.address <= hi < lo < i.address + i.size]
-            if (user.address == items[user.id].address or int(after["hi"], 16) == hi
-                    or int(after["lo"], 16) == lo or before["symbol"] != after["symbol"]):
-                raise ValueError(f"reference did not move in {user.id}")
-            users.add(user.id)
-            rescheduled += (int(after["hi"], 16) - items[user.id].address != hi - user.address)
-            sites += 1
-    if (len(users), sites) != (34, 111) or rescheduled < 2:
-        raise ValueError("incomplete coverage of recorded instruction sites")
-    check_rejections(files, moved, inputs, refs, result)
+    refs = mod_layout.verify_references(moved, inputs, sections, symbols, build.table("data-units"), result)
+    users, sites = moved_sites(files, items, refs, result)
+    rejected = check_rejections(moved, inputs, sections, symbols, refs, result)
     calls, fields, pointers = check_targets(files, objects, image, moved, result)
     run_overlay(items, result)
     output = cartridge.assemble(layout, linked, assets, mod=True, main_entry=mod_layout.main_entry(moved))
     if output[cartridge.NEXT_OFFSET:] != assets.suffix:
         raise ValueError("relocation changed an external file")
-    print(f"Mod moved {sites} pairs in {len(users)} functions. Verified {calls} direct jumps and calls, "
+    print(f"Mod moved {sites} pairs in {users} functions. Verified {calls} direct jumps and calls, "
           f"{fields} stored targets and {pointers} code address loads.")
-    return len(edits) + 3
+    return len(edits) + rejected

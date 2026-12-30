@@ -182,27 +182,28 @@ def compile_all(files, models, tool, originals=None):
         return objects, listings
 
 
-def verify_storage(files, objects, listings, symbols, image, *, references=None):
+def verify_storage(files, objects, listings, symbols, image, *, mod=False):
     """Check BSS too. No cartridge hash can distinguish a change to its layout."""
     units = None
     data = table("data-units")
-    if references is None:
+    if not mod:
         items, _ = check.inventory(table("items"))
     else:
         items = {i.id: i for group in files.values() for i in group if i.file != ENTRY}
         units = {p: g for p, g in files.items() if p.endswith(".s") and p != ENTRY}
-        data = references.resolve(data, image)
     sections = check.mapping(table("sections"), [], items, image, table("alignment"),
-                             asm_units=units, buffers=table("buffers"), data_units=data)
-    if references is not None:
+                             asm_units=units, buffers=table("buffers"), data_units=data, mod=mod)
+    if mod:
+        import mod_layout
         sections.entrypoints = {i.symbol: i.address for i in items.values()}
+        mod_layout.verify_references(files, objects, sections, symbols, data, image)
     for (path, group), obj, listing in zip(files.items(), objects, listings, strict=True):
         if path.endswith(".c"):
             check.linked_storage(path, obj, listing, group, sections, symbols, image)
     return sections
 
 
-def collect(plan, files, placed, *, references=None):
+def collect(plan, files, placed, *, mod=False):
     """Prove that every mapped byte was supplied once by the linker."""
     body = bytearray(MAIN_END - BOOT)
     used = bytearray(len(body))
@@ -216,7 +217,7 @@ def collect(plan, files, placed, *, references=None):
             if not group or group[0].address != addr:
                 raise ValueError(f"wrong linked text address for {path}")
             size = group[-1].address + group[-1].size - addr
-            expected = size if references is not None else (size + 15) & ~15
+            expected = size if mod else (size + 15) & ~15
             if len(data) != expected:
                 raise ValueError(f"wrong linked text extent for {path}")
             if any(data[size:]):
@@ -241,12 +242,11 @@ def collect(plan, files, placed, *, references=None):
     for address, size in plan.gaps:
         if any(body[address - BOOT:address - BOOT + size]):
             raise ValueError(f"nonzero bytes in gap at {address:08X}")
-    # Verify the linker's absolute names in the generated instructions.
-    items = {i.id: i for group in files.values() for i in group if i.file != ENTRY}
-    rows = table("addresses")
-    if references is not None:
-        rows = references.resolve(rows, body)
-    check.linker_addresses(rows, body, items)
+    # Only the matching build must reproduce the original instruction sites.
+    # verify_storage checks the edited program's own relocations for mods.
+    if not mod:
+        items = {i.id: i for group in files.values() for i in group if i.file != ENTRY}
+        check.linker_addresses(table("addresses"), body, items)
     return result
 
 
@@ -277,7 +277,6 @@ def placements(files, objects, sections, symbols, plan, tool, *, mod=False):
 
 def source_link(files, objects, listings, sections, symbols, plan, tool, assets, *, mod=False):
     """Link one set of objects, checking storage against the resulting image."""
-    references = None
     if mod:
         import mod_layout
         original, source_plan = files, plan
@@ -287,11 +286,10 @@ def source_link(files, objects, listings, sections, symbols, plan, tool, assets,
         files, plan = mod_layout.arrange(original, procedures, sections, table("rom-inputs"))
         if (plan.external, plan.kinds) != (source_plan.external, source_plan.kinds):
             raise ValueError("mod layout changed the required external inputs")
-        references = mod_layout.References(original, files, objects)
     placed, obj = placements(files, objects, sections, symbols, plan, tool, mod=mod)
-    linked = collect(plan, files, placed, references=references)
+    linked = collect(plan, files, placed, mod=mod)
     image = cartridge.program(plan, linked, assets.data)
-    verify_storage(files, objects, listings, symbols, image, references=references)
+    verify_storage(files, objects, listings, symbols, image, mod=mod)
     return files, plan, linked, obj
 
 
@@ -333,6 +331,7 @@ def main():
     entry = None
     if args.mod:
         import mod_layout
+        mod_layout.report_space(files)
         entry = mod_layout.main_entry(files)
     output = cartridge.assemble(plan, linked, assets, mod=args.mod, main_entry=entry)
     digest = sha256(output).hexdigest()
