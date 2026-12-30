@@ -1,9 +1,12 @@
 """Fast checks with synthetic inputs. No ROM, compiler, emulator or network needed."""
 from contextlib import redirect_stdout
 from io import StringIO
+import os
 from pathlib import Path
 import random
+import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -18,6 +21,32 @@ import rom
 
 
 class InputTests(unittest.TestCase):
+    def test_first_run_without_packages_or_inputs(self):
+        # Isolate the CLI from both site-packages and this checkout's tools.
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "tools").mkdir()
+            for path in (rom.ROOT / "tools").glob("*.py"):
+                shutil.copyfile(path, root / "tools" / path.name)
+            env = dict(os.environ, SOTE_ROM=str(root / "absent.z64"))
+            for script, option, status, message in (
+                ("setup", "", 1, "missing PAL ROM"),
+                ("build", "--help", 0, "--mod"),
+                ("check", "--help", 0, "--rom"),
+                ("build", "", 1, "missing build/pal-inputs.bin"),
+                ("build", "--mod", 1, "missing build/pal-inputs.bin"),
+                ("build", "--extract", 1, "python tools/setup.py"),
+                ("check", "--rom", 1, "python tools/setup.py"),
+            ):
+                with self.subTest(script=script, option=option):
+                    command = [sys.executable, "-B", "-E", "-S", f"tools/{script}.py", *option.split()]
+                    run = subprocess.run(command, cwd=root, env=env, capture_output=True, timeout=30, text=True)
+                    self.assertEqual(run.returncode, status, run.stderr)
+                    self.assertIn(message, run.stdout + run.stderr)
+                    self.assertNotIn("Traceback", run.stderr)
+            self.assertFalse((root / "toolchain").exists())
+            self.assertFalse((root / "build").exists())
+
     def test_require_exact_revision(self):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder, "input.z64")

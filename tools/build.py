@@ -9,19 +9,22 @@ import struct
 import sys
 
 import rom
+import cartridge
+from rom import BOOT, BOOT_DATA, MAIN, MAIN_END, CODE_END, BUILD, ROOT
+
+# Let argparse handle --help even in a fresh checkout without the toolchain.
+MISSING_MODULE = None
 try:
     import check
+    import assembly
+    import ido_order
+    from ido_linker import external_addresses, link_objects, linker_path
+    from sections import DATA_NAME, bss_layout
+    from elftools.elf.elffile import ELFFile
 except ModuleNotFoundError as error:
-    if __name__ != "__main__":
+    if __name__ != "__main__" or error.name not in ("rabbitizer", "elftools", "unicorn"):
         raise
-    sys.exit(f"build: missing {error.name}. Run python tools/setup.py first")
-import assembly
-import cartridge
-import ido_order
-from ido_linker import external_addresses, link_objects, linker_path
-from rom import BOOT, BOOT_DATA, MAIN, MAIN_END, CODE_END, BUILD, ROOT
-from sections import DATA_NAME, bss_layout
-from elftools.elf.elffile import ELFFile
+    MISSING_MODULE = error.name
 
 
 BUNDLE = BUILD / "pal-inputs.bin"
@@ -279,13 +282,15 @@ def main():
     mode.add_argument("--extract", action="store_true", help="prepare local external inputs and exit")
     mode.add_argument("--mod", action="store_true", help="build a layout-compatible mod in build/mod.z64")
     args = parser.parse_args()
+    if not args.extract and not BUNDLE.is_file():
+        raise ValueError("missing build/pal-inputs.bin. Run python tools/setup.py with your own PAL ROM first")
+    if MISSING_MODULE:
+        raise ValueError(f"missing {MISSING_MODULE}. Run python tools/setup.py first")
     BUILD.mkdir(exist_ok=True)
     files, models, sections, symbols, plan = inventory()
     if args.extract:
         extract(plan)
         return
-    if not BUNDLE.is_file():
-        raise ValueError("missing build/pal-inputs.bin. Run python tools/setup.py with your own PAL ROM first")
     assets = inputs(plan, BUNDLE.read_bytes())
     tool = check.compiler()
     linker_path(tool)

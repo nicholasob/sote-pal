@@ -18,15 +18,24 @@ import threading
 import time
 
 from rom import BOOT, BUILD, CODE_END, MAIN, MAIN_HASH, ROOT, decode, image, loader_parts, original
-from export import disasm
-import assembly
-from ido_storage import object_sizes
-from inline_test import constant_return, fixed_arguments, without_body
-from sections import (ACCESS, DATA_NAME, LOAD, bss_layout, byte_difference, check_buffers, check_pool, check_storage, check_switch,
-                      index_stride, indexed_access, linker_addresses, literal_region, mapping, unmapped_storage, written_register)
-from elftools.elf.elffile import ELFFile
-from elftools.common.exceptions import ELFError
-from rabbitizer import Instruction
+
+# A clean checkout can display the command list before setup installs wheels.
+MISSING_MODULE = None
+try:
+    from export import disasm
+    import assembly
+    from ido_storage import object_sizes
+    from inline_test import constant_return, fixed_arguments, without_body
+    from sections import (ACCESS, DATA_NAME, LOAD, bss_layout, byte_difference, check_buffers, check_pool, check_storage,
+                          check_switch, index_stride, indexed_access, linker_addresses, literal_region, mapping,
+                          unmapped_storage, written_register)
+    from elftools.elf.elffile import ELFFile
+    from elftools.common.exceptions import ELFError
+    from rabbitizer import Instruction
+except ModuleNotFoundError as error:
+    if __name__ != "__main__" or error.name not in ("rabbitizer", "elftools", "unicorn"):
+        raise
+    MISSING_MODULE = error.name
 
 INDEX = ROOT / "docs/items.tsv"
 FLAGS = ["-non_shared", "-G", "0", "-mips2", "-O2", "-Wab,-r4300_mul", "-c"]
@@ -1192,6 +1201,8 @@ def main():
     mode.add_argument("--os", action="store_true", help="compare memory operations and thread queues in MIPS emulation")
     mode.add_argument("--cpu", action="store_true", help="compare processor operations with simulated hardware")
     args = parser.parse_args()
+    if MISSING_MODULE:
+        raise ValueError(f"missing {MISSING_MODULE}. Run python tools/setup.py first")
     if args.rom:
         args.rebuild = True
     if args.entry and (args.c_only or args.rebuild or args.items or len(args.draft or []) > 1):
@@ -1542,5 +1553,9 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
+    except ModuleNotFoundError as error:
+        if error.name not in ("rabbitizer", "elftools", "unicorn", "ipl3checksum"):
+            raise
+        sys.exit(f"check: missing {error.name}. Run python tools/setup.py --tools-only")
     except (OSError, ValueError, KeyError) as e:
         sys.exit(f"check: {e}")
