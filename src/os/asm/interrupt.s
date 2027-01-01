@@ -4,9 +4,9 @@
 .text
 .set noreorder
 .set noat
-.globl func_800C4BE0
-.ent func_800C4BE0
-func_800C4BE0:
+.globl interruptsDisable
+.ent interruptsDisable
+interruptsDisable:
     mfc0    t0, C0_STATUS
     addiu   at, zero, -2
     and     t1, t0, at
@@ -15,12 +15,12 @@ func_800C4BE0:
     nop
     jr      ra
      nop
-.end func_800C4BE0
+.end interruptsDisable
 
 /* Leave the other status bits as they are at the end of the section. */
-.globl func_800C4C00
-.ent func_800C4C00
-func_800C4C00:
+.globl interruptsRestore
+.ent interruptsRestore
+interruptsRestore:
     mfc0    t0, C0_STATUS
     or      t0, t0, a0
     mtc0    t0, C0_STATUS
@@ -28,4 +28,4 @@ func_800C4C00:
     nop
     jr      ra
      nop
-.end func_800C4C00
+.end interruptsRestore

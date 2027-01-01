@@ -5,9 +5,24 @@
 
 #define RDB_BASE_REG (*(volatile unsigned int *)0xC0000000)
 #define RDB_WRITE_INTR_REG (*(volatile unsigned int *)0xC000000C)
-#define CAUSE_IP6 0x2000
+#define DEBUG_WRITE_PENDING 0x2000
 
-/* guess: 4-byte RDB packet layout inferred from bitfield masks in func_800CC878 and func_800CCC70. */
+/* Value of RdbPacket.type used for target-to-host replies. */
+#define DEBUG_PACKET_REPLY 2
+
+/* Values of gDebugReceiveState. */
+#define DEBUG_STATE_IDLE 0
+#define DEBUG_STATE_READ_MEM 1
+
+/* Host command opcodes received in RdbPacket.buf[0]. */
+#define DEBUG_CMD_READ_MEM 1
+#define DEBUG_CMD_READ_REGS 2
+
+#define DEBUG_PACKET_MAX_BYTES 3        /* maximum payload bytes per 4-byte RDB packet */
+#define DEBUG_READ_MEM_CMD_LEN 9        /* 1 command byte + 4-byte address + 4-byte length */
+#define DEBUG_REGISTER_DUMP_SIZE 0x190  /* bytes from OSThread.at through fpRegs */
+
+/* guess: 4-byte RDB packet layout inferred from bitfield masks in debugReplyChunk and debugSendPacket. */
 typedef struct {
     unsigned char type : 2;
     unsigned char pad : 4;
@@ -15,9 +30,12 @@ typedef struct {
     unsigned char buf[3];
 } RdbPacket;
 
-extern unsigned int D_800E9EC4; /* guess: the debug port is free */
+extern unsigned int gDebugPortFree;     /* nonzero when the debug port is ready for another write */
+extern OSThread gDebugContext;         /* scratch record used on entry to the exception handler */
+extern int gDebugPostWriteEvent;
 
-int func_800CEC70(unsigned int *count);
-void func_800CCC70(unsigned int type, int len, unsigned char *buf);
+int atomicTryDecrement(unsigned int *count);
+void debugSendPacket(unsigned int type, int len, unsigned char *buf);
+void debugReceivePacket(unsigned int packet);
 
 #endif

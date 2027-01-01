@@ -28,6 +28,7 @@ import rspaudio
 from linked import boot_image
 from processor import CAUSE, COMPARE, COUNT, FLUSH, FPC, HI, MASK_TABLE, MI, STATUS, U32, Hardware
 from resources import GUARD, HEADER, RAM, conversion_mode, machine, o32
+from quotes import named
 from rom import BUILD, ROOT
 from startup import STACK
 
@@ -100,8 +101,8 @@ def controls(results, sections, items, memory, model_check, check, state):
     # image only after the normal check has rejected the compiled source.
     cold, alternate, unplugged, empty, scene = firsttick.CASES
     cases = (
-        (cold, 0x800C1650, "func_800C0950(3,", "func_800C0950(4,", "idle thread has no interrupt"),
-        (cold, 0x800C1A20, "#define EVENT_PI 8", "#define EVENT_PI 9", "idle thread has no interrupt"),
+        (cold, 0x800C1650, "func_800C0950(EVENT_COUNTER,", "func_800C0950(EVENT_SP_TASK,", "idle thread has no interrupt"),
+        (cold, 0x800C1A20, "func_800C0950(EVENT_PI,", "func_800C0950(EVENT_DP,", "idle thread has no interrupt"),
         (cold, 0x800197D8, "D_8013E490, 16);", "D_8013E490, 15);", "differs at 8013E360"),
         (cold, START_DMA, "PI_WRITE_LENGTH_REG = size - 1;", "PI_WRITE_LENGTH_REG = size - 2;",
          "invalid cartridge transfer"),
@@ -111,17 +112,19 @@ def controls(results, sections, items, memory, model_check, check, state):
         (unplugged, 0x800BBF28, "0xFFFCFFFC);", "0xFFFCFFFE);", "differs at 801170E8"),
         (alternate, 0x800C0ADC, "SP_DMEM_TASK 0x04000FC0", "SP_DMEM_TASK 0x04000FC4", "unexpected SP transfer"),
         (alternate, 0x800C0C3C, "SP_CLEAR_HALT 0x001", "SP_CLEAR_HALT 0x002", "invalid graphics register"),
-        (unplugged, 0x80013788, "func_800C0950(4,", "func_800C0950(11,", "interrupt did not clear wait at 80013358"),
-        (alternate, 0x80013788, "func_800C0950(9,", "func_800C0950(10,", "interrupt did not clear wait at 800133D0"),
-        (empty, 0x800BBD4C, "D_8019460C = 0x2205;", "D_8019460C = 0x2204;", "differs at 8019460C"),
+        (unplugged, 0x80013788, "func_800C0950(EVENT_SP_TASK,", "func_800C0950(11,", "interrupt did not clear wait at 80013358"),
+        (alternate, 0x80013788, "func_800C0950(EVENT_DP,", "func_800C0950(10,", "interrupt did not clear wait at 800133D0"),
+        (empty, 0x800BBD4C, "D_8019460C = G_ZBUFFER | G_SHADE | G_SHADING_SMOOTH | G_CULL_BACK;",
+         "D_8019460C = G_SHADE | G_SHADING_SMOOTH | G_CULL_BACK;", "differs at 8019460C"),
         (scene, 0x800BC6D0, "(count) * 40)", "(count) * 39)", "differs at 801170E8"),
         (scene, 0x800BC6D0, "NODE_ENDS_PUSHED 0x40", "NODE_ENDS_PUSHED 0x20", "differs at 8019A660"),
         (empty, 0x800BB720, "func_800C19B0(1);", "func_800C19B0(0);", "differs at 800E9100"),
         (scene, 0x800BB720, "D_8013E4E8++;", "D_8013E4E8 += 3;", "graphics buffer still busy"),
         (empty, 0x8001C140, "BLACK 0x00010001", "BLACK 0x00010002", "differs at 8038F800"),
-        (scene, 0x800CA980, "STATE_BLACK 0x20", "STATE_BLACK 0x40", "unexpected VI register writes"),
+        (scene, 0x800CA980, "if (state->state & STATE_BLACK)", "if (state->state & STATE_REPEAT_LINE)",
+         "unexpected VI register writes"),
         (empty, 0x800BB720, "func_800C19B0(0);", "func_800C19B0(1);", "differs at 800E9100"),
-        (empty, 0x800BB720, "D_8013E4E8 >= 3", "D_8013E4E8 >= 4", "differs at 8013E4E8"),
+        (empty, 0x800BB720, "D_8013E4E8 >= PICTURE_COUNT", "D_8013E4E8 >= 4", "differs at 8013E4E8"),
         (empty, 0x800CA980, "hStart = mode->hStart;", "hStart = mode->currentLine;",
          "unexpected VI register writes"),
         (scene, 0x800BB720, "func_800C3560() == D_8018D008", "func_800C3520() == D_8018D008",
@@ -130,13 +133,14 @@ def controls(results, sections, items, memory, model_check, check, state):
          "differs at 800FCB40"),
         (cold, 0x800C5D50, "AL_FILTER_ADD_SOURCE", "AL_FILTER_SET_SOURCE", "differs at 800FCBF0"),
         (cold, 0x800C5668, "func_800C7A20, func_800C79F0", "func_800C5E20, func_800C79F0", "differs at 800FCB60"),
-        (cold, 0x800BF020, "i < c->maxUpdates;", "i < c->maxPVoices;", "ALParam[1] next link"),
+        (cold, 0x800BF020, "i < config->maxUpdates;", "i < config->maxPVoices;", "ALParam[1] next link"),
         (cold, 0x800BF020, "AL_FILTER_SET_SOURCE, &pv->resampler",
          "AL_FILTER_SET_SOURCE, &pv->decoder", "differs at 800FECDC"),
         (cold, 0x800C5890, "i < 16;", "i < 15;", "differs at 800FEC10"),
     ) + rspaudio.mistakes()
     with TemporaryDirectory(dir=BUILD) as folder:
         for test, pc, before, after, reason in cases:
+            before, after = named(before), named(after)
             item = items[f"func_{pc:08X}"]
             path = ROOT / item.file
             src = path.read_text()
@@ -162,7 +166,7 @@ def controls(results, sections, items, memory, model_check, check, state):
         # only when the graphics task really ceded the signal processor.
         file = "src/os/exception.c"
         src = (ROOT / file).read_text()
-        branch = "if (status & 0x300)"
+        branch = "if (status & COPROC_STATUS_DONE_MASK)"
         if src.count(branch) != 1:
             raise ValueError("update the SP completion control")
         draft = Path(folder, "exception.c")

@@ -6,21 +6,21 @@ from unicorn import mips_const as reg
 from linked import guarded_calls
 from resources import GUARD, RAM
 
-RACER_RIDES = 0
-RACER_CRASHES = 4
-RACER_GONE = 6
+BIKE_RIDES = 0
+BIKE_CRASHES = 4
+BIKE_GONE = 6
 
-RACER_PLAYER = 1
-RACER_LEADS = 2
-RACER_ARRIVED = 4
+BIKE_PLAYER = 1
+BIKE_GLUED = 2
+BIKE_SPINS_OUT = 4
 
 POSE_SIZE = 24
-RACER_SIZE = 0x148
+BIKE_SIZE = 0x148
 AREA_SIZE = 0x10
 
-STARTS = 0x800DDF10         # Pose D_800DDF10[10] in src/racer_state.c
+STARTS = 0x800DDF10         # Pose D_800DDF10[10] in src/bike_state.c
 START_COUNT = 10            # 9 restart poses + sentinel (position[2] < -100.0f)
-START_INDEX = 0x800DE000    # short D_800DE000 in src/racer_state.c
+START_INDEX = 0x800DE000    # short D_800DE000 in src/bike_state.c
 AREA_PLACE = 0x800DE040     # unsigned char D_800DE040[97] in src/bike.c
 AREA_COUNT = 97
 
@@ -33,14 +33,14 @@ ROTATE_MATRIX = 0x800108D8      # func_800108D8 (src/geometry.c)
 SINCOS_DEG = 0x8000EA00         # sinCosDegrees (src/geometry.c)
 COS_FLOAT = 0x800C00A0          # cosFloat (src/math/cosine.c)
 SIN_FLOAT = 0x800C0210          # sinFloat (src/math/sine.c)
-# Anchor routines referencing the remaining symbols in src/racer_state.c.
-RACER_DATA = {0x8002A5FC, 0x8002B818, 0x80030FF0}
+# Anchor routines referencing the remaining symbols in src/bike_state.c.
+BIKE_DATA = {0x8002A5FC, 0x8002B818, 0x80030FF0}
 
 CODE_ROUTINES = {
     REMEMBER_START, NEXT_START, TRACK_PROGRESS,
     VEC2_DIST_SQ, POSE_MATRIX, ROTATE_MATRIX, SINCOS_DEG, COS_FLOAT, SIN_FLOAT,
 }
-ROUTINES = CODE_ROUTINES | RACER_DATA
+ROUTINES = CODE_ROUTINES | BIKE_DATA
 
 RACER = 0x80201000
 AREA = 0x80201400
@@ -127,45 +127,45 @@ def exercise(results, sections):
     if area_table[0] != 0 or area_table[-1] != 96 or any(v > 96 for v in area_table):
         raise ValueError("unexpected area progress table endpoints or range")
 
-    guards = (RACER - len(GUARD), RACER + RACER_SIZE, AREA - len(GUARD), AREA + AREA_SIZE)
+    guards = (RACER - len(GUARD), RACER + BIKE_SIZE, AREA - len(GUARD), AREA + AREA_SIZE)
     for addr in guards:
         vm.mem_write(addr - RAM, GUARD)
-    vm.mem_write(RACER - RAM, b"\x5A" * RACER_SIZE)
+    vm.mem_write(RACER - RAM, b"\x5A" * BIKE_SIZE)
     vm.mem_write(AREA - RAM, b"\x5A" * AREA_SIZE)
 
-    def set_racer(pos, *, state=RACER_RIDES, flags=RACER_PLAYER, area_ptr=0):
+    def set_racer(pos, *, state=BIKE_RIDES, flags=BIKE_PLAYER, area_ptr=0):
         store(RACER + 0x50, "3f", *pos)
         store(RACER + 0xE0, "I", flags)
         store(RACER + 0xE4, "I", area_ptr)
         store(RACER + 0x11C, "i", state)
 
     # func_80029200: search near/exact/beyond 50-unit 2D threshold, Z-independence,
-    #    sentinel exclusion, RACER_GONE early return, and player flag independence.
+    #    sentinel exclusion, BIKE_GONE early return, and player flag independence.
     for i in range(valid_count - 1, -1, -1):
         px, py, pz = poses[i][:3]
-        set_racer((px + 30.0, py + 39.9, pz + 500.0), state=RACER_RIDES,
-                  flags=RACER_PLAYER if i % 2 == 0 else RACER_LEADS)
+        set_racer((px + 30.0, py + 39.9, pz + 500.0), state=BIKE_RIDES,
+                  flags=BIKE_PLAYER if i % 2 == 0 else BIKE_GLUED)
         invoke(REMEMBER_START, RACER, writable=((START_INDEX, 2),))
         if read_start_index() != i:
             raise ValueError(f"func_80029200 near pose {i}: got D_800DE000={read_start_index()}")
 
-    # Move D_800DE000 to 3 via near-radius offset (49.5^2 = 2450.25 < 2500.0) in RACER_CRASHES state.
+    # Move D_800DE000 to 3 via near-radius offset (49.5^2 = 2450.25 < 2500.0) in BIKE_CRASHES state.
     p3 = poses[3][:3]
-    set_racer((p3[0] - 49.5, p3[1], p3[2] - 250.0), state=RACER_CRASHES, flags=RACER_PLAYER | RACER_ARRIVED)
+    set_racer((p3[0] - 49.5, p3[1], p3[2] - 250.0), state=BIKE_CRASHES, flags=BIKE_PLAYER | BIKE_SPINS_OUT)
     invoke(REMEMBER_START, RACER, writable=((START_INDEX, 2),))
     if read_start_index() != 3:
         raise ValueError(f"func_80029200 near pose 3 (CRASHES): got {read_start_index()}")
 
     # Exact threshold 30^2 + 40^2 == 2500.0, beyond threshold, far point, sentinel coords,
-    # and RACER_GONE right on top of pose 4 must leave non-stack RAM unchanged.
+    # and BIKE_GONE right on top of pose 4 must leave non-stack RAM unchanged.
     p5 = poses[5][:3]
     p4 = poses[4][:3]
     for label, pos, state, flags in (
-        ("exact boundary dist^2==2500", (p5[0] + 30.0, p5[1] + 40.0, p5[2]), RACER_RIDES, RACER_PLAYER),
-        ("beyond threshold dx=50.5", (p5[0] + 50.5, p5[1], p5[2]), RACER_RIDES, RACER_PLAYER),
-        ("far outside all poses", (5000.0, 5000.0, 0.0), RACER_RIDES, 0),
-        ("at sentinel pose[9]", poses[valid_count][:3], RACER_RIDES, RACER_PLAYER),
-        ("RACER_GONE on pose 4", p4, RACER_GONE, RACER_PLAYER),
+        ("exact boundary dist^2==2500", (p5[0] + 30.0, p5[1] + 40.0, p5[2]), BIKE_RIDES, BIKE_PLAYER),
+        ("beyond threshold dx=50.5", (p5[0] + 50.5, p5[1], p5[2]), BIKE_RIDES, BIKE_PLAYER),
+        ("far outside all poses", (5000.0, 5000.0, 0.0), BIKE_RIDES, 0),
+        ("at sentinel pose[9]", poses[valid_count][:3], BIKE_RIDES, BIKE_PLAYER),
+        ("RACER_GONE on pose 4", p4, BIKE_GONE, BIKE_PLAYER),
     ):
         set_racer(pos, state=state, flags=flags)
         invoke(REMEMBER_START, RACER, writable=())
@@ -174,7 +174,7 @@ def exercise(results, sections):
 
     # func_80029570: full wrap cycle from 0 through 8, wrap past sentinel 9 to 0,
     #    bit-exact pose copy, real matrix build via func_80010B54, and preserved flags.
-    set_racer(poses[0][:3], state=RACER_RIDES, flags=RACER_PLAYER | RACER_LEADS, area_ptr=AREA)
+    set_racer(poses[0][:3], state=BIKE_RIDES, flags=BIKE_PLAYER | BIKE_GLUED, area_ptr=AREA)
     invoke(REMEMBER_START, RACER, writable=((START_INDEX, 2),))
     if read_start_index() != 0:
         raise ValueError("failed to reset D_800DE000 to 0 via func_80029200")
@@ -192,7 +192,7 @@ def exercise(results, sections):
         _check_matrix(matrix, poses[want_idx], f"func_80029570 pose[{want_idx}]")
 
     # Round-trip: search finds last valid restart (8), then func_80029570 wraps 8 -> 0 past sentinel.
-    set_racer(poses[valid_count - 1][:3], state=RACER_RIDES, flags=RACER_PLAYER, area_ptr=AREA)
+    set_racer(poses[valid_count - 1][:3], state=BIKE_RIDES, flags=BIKE_PLAYER, area_ptr=AREA)
     invoke(REMEMBER_START, RACER, writable=((START_INDEX, 2),))
     if read_start_index() != valid_count - 1:
         raise ValueError(f"round-trip search did not select last pose {valid_count - 1}")
@@ -210,7 +210,7 @@ def exercise(results, sections):
     _check_matrix(struct.unpack(">16f", read_bytes(RACER + 0x20, 64)), tilted, "tilted pose")
 
     # Check null area and all 97 area percentages without modifying RAM.
-    for state, flags in ((RACER_RIDES, RACER_PLAYER), (RACER_GONE, 0), (RACER_CRASHES, RACER_LEADS)):
+    for state, flags in ((BIKE_RIDES, BIKE_PLAYER), (BIKE_GONE, 0), (BIKE_CRASHES, BIKE_GLUED)):
         set_racer(poses[0][:3], state=state, flags=flags, area_ptr=0)
         invoke(TRACK_PROGRESS, RACER, writable=())
         got = read_f0()
@@ -219,7 +219,7 @@ def exercise(results, sections):
 
     divisor = _f32(0.96)
     outputs = []
-    set_racer(poses[0][:3], state=RACER_RIDES, flags=RACER_PLAYER, area_ptr=AREA)
+    set_racer(poses[0][:3], state=BIKE_RIDES, flags=BIKE_PLAYER, area_ptr=AREA)
     for area_id in range(AREA_COUNT):
         store(AREA, "i", area_id)
         invoke(TRACK_PROGRESS, RACER, writable=())
@@ -241,7 +241,7 @@ def exercise(results, sections):
 
     # Player flags/state do not alter func_80029630 output for a non-null area.
     store(AREA, "i", drops[0])
-    for state, flags in ((RACER_RIDES, 0), (RACER_GONE, RACER_PLAYER | RACER_ARRIVED)):
+    for state, flags in ((BIKE_RIDES, 0), (BIKE_GONE, BIKE_PLAYER | BIKE_SPINS_OUT)):
         set_racer(poses[0][:3], state=state, flags=flags, area_ptr=AREA)
         invoke(TRACK_PROGRESS, RACER, writable=())
         if read_f0() != outputs[drops[0]]:

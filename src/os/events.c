@@ -1,12 +1,14 @@
-#include "thread.h"
+#include "processor.h"
+#include "queue.h"
 
-EventState D_80195730[16];
+EventState gEvents[16];         /* registered message queue and message for each of the 16 system events */
 
-void func_800C0950(int event, OSMesgQueue *queue, OSMesg msg)
+/* Registers the message queue and message delivered when a system event occurs. */
+void eventSetMessage(int event, OSMesgQueue *queue, OSMesg msg)
 {
-    register unsigned int mask = func_800C4BE0();
-    EventState *entry = &D_80195730[event];
+    register unsigned int mask = interruptsDisable();
+    EventState *entry = &gEvents[event];
     entry->queue = queue;
     entry->message = msg;
-    func_800C4C00(mask);
+    interruptsRestore(mask);
 }

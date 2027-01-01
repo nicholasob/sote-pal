@@ -1,6 +1,6 @@
 """Exercise level fetch, PI DMA, decode, and handoff from func_8001AA0C/8001A9AC to 8001A768.
 
-Tests synthetic raw (streamType=0), flag-LZSS (level=0, type=1), and adaptive-Huffman
+Tests synthetic raw (type=0), flag-LZSS (level=0, type=1), and adaptive-Huffman
 (level!=0, type=1) level images through real compiled stream/PI/decoder code, checking
 osWritebackDCache, osInvalDCache before DMA, buffer alignment, decoded Level bytes, and
 exact (loaded, (loaded->end - loaded->start) + (int)loaded) arguments at func_8001A768.
@@ -44,7 +44,7 @@ PI_MGR, PI_Q, PI_MSG = 0x800E91E0, 0x80116F80, 0x80116F60
 MAIN_T = 0x80114CC0
 DMA_Q, DMA_MSG = 0x8013E330, 0x8013E3C0
 CUR_LEVEL, SWAP_BUF = 0x8013E4E6, 0x8013E514
-STREAM_STATE = 0x8018BD58       # streamPosition..nextAddress (9 words)
+STREAM_STATE = 0x8018BD58       # position to next address (9 words)
 PIC_LAST = 0x8018D010           # D_8018D008[PICTURE_COUNT - 1]
 PIC_END = 0x80380000            # synthetic high staging ceiling
 LEVEL_DEST = 0x80198010         # Level *loaded
@@ -237,11 +237,11 @@ def exercise(results, sections, items, memory):
     #    alignment below PIC_END and dispatches through func_8001B1B4 to LEVEL_DEST.
     flags_blob = _encode_flags(hdr0, seed0, reps0)
     if len(flags_blob) % 16 == 0:
-        flags_blob += b"\x00"  # keep non-16-aligned to test & ~15 bufferStart rounding
+        flags_blob += b"\x00"  # keep non-16-aligned to test the rounding of the buffer's start, & ~15
     run_slot("flags_level0", 0, 0x00220000, flags_blob, raw0, stype=1, first_swap=1)
 
     # 3. Synthetic ADAPTIVE-HUFFMAN level 2 (index=2, type=1, D_800D5B84=0): triggers osViSwapBuffer,
-    #    dispatches through decodeMain (with workspace below bufferStart), and checks distinct span.
+    #    dispatches through decodeHuffmanLzss (with workspace below the buffer), and checks distinct span.
     raw2, hdr2, seed2, reps2 = _synth_level(0x4C564C32, 0x00080000, 0x00080168)
     huff_blob = _encode_huffman(hdr2, seed2, reps2)
     run_slot("huff_level2", 2, 0x00230000, huff_blob, raw2, stype=1, first_swap=0)

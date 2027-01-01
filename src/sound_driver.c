@@ -1,23 +1,24 @@
-#include "os/processor.h"
-#include "sound_driver.h"
 #include "boot.h"
+#include "frame_time.h"
+#include "sound_driver.h"
 #include "sound_task.h"
 
-extern unsigned char D_800CEE60[];
-extern unsigned char D_800D0360[];
-extern unsigned char D_800EFA40[];
-extern unsigned char D_80195320[0x400]; /* paired yield buffers in yield_buffers.c */
+/* The sounds that play: eight channels that take up the requests, and the samples that come from the cartridge. */
+
+extern unsigned char gBootMicrocode[];
+extern unsigned char gAudioMicrocode[];
+extern unsigned char gAudioMicrocodeData[];
 
 /* The driver sets the boot size at startup and the command list each frame. */
-SpTask D_800D11D0 = {
-    2, TASK_DP_WAIT,
-    D_800CEE60, 0,
-    D_800D0360, 0x1000,
-    D_800EFA40, 0x800,
+SpTask gAudioTask = {
+    2, TASK_DP_WAIT,            /* type 2 = audio task */
+    gBootMicrocode, 0,
+    gAudioMicrocode, 0x1000,
+    gAudioMicrocodeData, 0x800,
     0, 0,
     0, 0,
     0, 0,
-    D_80195320, sizeof(D_80195320)
+    gAudioYieldBuffer, sizeof(gAudioYieldBuffer)
 };
 
 /* guess: 8 unreferenced bytes from the 16-byte BSS origin at 0x800F00D0 after
@@ -25,47 +26,28 @@ SpTask D_800D11D0 = {
  * at 0x800F00D8. One 8-byte scalar/struct, two 4-byte scalars/pointers, or a
  * 1..4-byte object followed by IDO 8-byte alignment before AudioManager fit. */
 unsigned char D_800F00D0[8];
-AudioManager D_800F00D8;
-DmaState D_800F0138;
-DmaBuffer D_800F0140[DMA_BUFFERS];
-unsigned int D_800F0500;
-int D_800F0504;
-int D_800F0508;
-int D_800F050C;
+AudioManager gAudioManager;
+DmaState gAudioSampleLists;     /* heads of the active and free audio sample buffer lists */
+DmaBuffer gAudioSampleBuffers[DMA_BUFFERS]; /* pool of cached cartridge sample buffers */
+unsigned int gAudioFrame;                   /* counter of completed audio frames, used to retire old sample buffers */
+int gAudioMinSamples;                       /* minimum number of samples synthesized in one audio frame */
+int gAudioFrameSamples;                     /* nominal number of samples synthesized per audio frame */
+int gAudioMaxSamples;                       /* maximum sample capacity of each audio output buffer */
 /* guess: one I/O message per DMA queue slot. */
-OSIoMesg D_800F0510[DMA_REQUESTS];
-OSMesgQueue D_800F0A10;
-OSMesg D_800F0A28[DMA_REQUESTS];
-unsigned char D_800F0B28[HEAP_SIZE + 64];
-unsigned char *D_80112290;
-ALHeap D_80112298;
+OSIoMesg gAudioTransferRequests[DMA_REQUESTS];
+OSMesgQueue gAudioTransferQueue;            /* message queue for completed audio sample cartridge transfers */
+OSMesg gAudioTransferMessages[DMA_REQUESTS];    /* backing message slots for the audio transfer queue */
+unsigned char gAudioHeapMemory[HEAP_SIZE + 64]; /* backing storage for the audio heap, with 64 bytes for alignment */
+unsigned char *gAudioHeapBase;                  /* 64-byte aligned start of the audio heap */
+ALHeap gAudioHeap;
 
 /* guess: the heap descriptor ends at 0x801122A8. Two more sets of eight
  * channels would occupy this space, but there is no evidence for a type. */
 unsigned char D_801122A8[0x200];
 
-/* guess: both arrays belong to the driver. Only it uses the first one. */
-SoundChannel D_801124A8[SFX_CHANNELS];
-SoundChannel D_801125A8[SFX_CHANNELS];
-
-extern double D_80190068;
-extern int D_80190080;
-
-#define frameTime         D_80190068
-#define gameFrame         D_80190080
-
-extern void func_800BF924(ALSndPlayer *player, ALSndpConfig *config);
-extern void func_800BFB64(ALBankFile *file, unsigned char *table);
-extern short func_800BFCB0(ALSndPlayer *player, ALSound *sound);
-extern void func_800BFD50(ALSndPlayer *player, short id);
-extern int func_800BFD70(ALSndPlayer *player);
-extern void func_800BFD90(ALSndPlayer *player, short id);
-extern void func_800BFDE0(ALSndPlayer *player);
-extern void func_800BFE30(ALSndPlayer *player, short id, unsigned char priority);
-extern void func_800BFE60(ALSndPlayer *player, short volume);
-extern void func_800BFEC0(ALSndPlayer *player, float pitch);
-extern void func_800BFF20(ALSndPlayer *player, unsigned char pan);
-extern void func_800BFF80(ALSndPlayer *player);
+/* soundUpdate compares each active channel with the corresponding request. */
+SoundChannel gActiveSoundChannels[SFX_CHANNELS];
+SoundChannel gRequestedSoundChannels[SFX_CHANNELS];
 
 /*
  * This label remains in the PAL constant pool without a direct code reference.
@@ -73,13 +55,15 @@ extern void func_800BFF80(ALSndPlayer *player);
  */
 static const char D_800E9FA0[] = "audio";
 
-ALDMAproc func_800064E0(void **state)
+/* Synthesizer callback that binds the transfer cache state and returns the sample fetcher. */
+ALDMAproc audioBindFetcher(void **state)
 {
-    *state = &dmaState;
-    return func_80006364;
+    *state = &gAudioSampleLists;
+    return audioFetchSamples;
 }
 
-void func_800064F8(int count)
+/* Takes the messages of finished transfers and gives back the sample buffers that the last frame did not use. */
+void audioFinishTransfers(int count)
 {
     int i;
     OSMesg message;
@@ -88,24 +72,24 @@ void func_800064F8(int count)
 
     /* Even an empty queue consumes one of the nonblocking polls. */
     for (i = 0; i < count; i++) {
-        if (func_800BE6E0(&dmaQueue, &message, 0) == -1) {
+        if (messageReceive(&gAudioTransferQueue, &message, QUEUE_NO_WAIT) == -1) {
             continue;
         }
     }
 
     /* Keep buffers used in this frame or the preceding one. */
-    buffer = dmaState.used;
+    buffer = gAudioSampleLists.used;
     while (buffer) {
         next = (DmaBuffer *)buffer->link.next;
-        if (buffer->lastUsed + 1 < audioFrame) {
-            if (buffer == dmaState.used) {
-                dmaState.used = (DmaBuffer *)buffer->link.next;
+        if (buffer->lastUsed + 1 < gAudioFrame) {
+            if (buffer == gAudioSampleLists.used) {
+                gAudioSampleLists.used = (DmaBuffer *)buffer->link.next;
             }
-            func_800BE880(&buffer->link);
-            if (dmaState.free) {
-                func_800BE8B0(&buffer->link, &dmaState.free->link);
+            audioLinkRemove(&buffer->link);
+            if (gAudioSampleLists.free) {
+                audioLinkInsert(&buffer->link, &gAudioSampleLists.free->link);
             } else {
-                dmaState.free = buffer;
+                gAudioSampleLists.free = buffer;
                 buffer->link.next = 0;
                 buffer->link.prev = 0;
             }
@@ -114,161 +98,168 @@ void func_800064F8(int count)
     }
 }
 
-void func_800065E8(void)
+/* Zeroes the requested volume of all sound channels. */
+void soundMuteAll(void)
 {
     int i;
 
     for (i = 0; i < SFX_CHANNELS; i++) {
-        requestedChannels[i].volume = 0;
+        gRequestedSoundChannels[i].volume = 0;
     }
 }
 
-void func_80006618(void)
+/* Loads the sound bank, initializes the sound player and resets all channels. */
+void soundInit(void)
 {
     int i;
-    BootHeader *segments = &D_80001270;
+    BootHeader *segments = &gBootHeader;
     int size;
 
     size = segments->bankEnd - segments->bankStart;
-    bankFile = func_80005E04("sfxBankPtr", &audioHeap, 1, size);
-    func_80005D80(segments->bankStart, bankFile, size);
+    gSoundBankFile = audioAllocate("sfxBankPtr", &gAudioHeap, 1, size);
+    audioReadCartridge(segments->bankStart, gSoundBankFile, size);
 
-    playerConfig.maxSounds = 16;
-    playerConfig.maxEvents = 32;
-    playerConfig.heap = &audioHeap;
-    func_800BF924(soundPlayer, &playerConfig);
-    func_800BFB64(bankFile, segments->table);
-    soundBank = bankFile->bankArray[0];
+    gSoundPlayerSettings.maxSounds = 16;
+    gSoundPlayerSettings.maxEvents = 32;
+    gSoundPlayerSettings.heap = &gAudioHeap;
+    soundPlayerInit(gSoundPlayer, &gSoundPlayerSettings);
+    soundBankFilePatch(gSoundBankFile, segments->table);
+    gSoundBank = gSoundBankFile->bankArray[0];
 
     /* The initial settings leave both volume fields alone. */
     for (i = 0; i < SFX_CHANNELS; i++) {
-        activeChannels[i].id = -1;
-        activeChannels[i].sound = -1;
-        activeChannels[i].continuous = 0;
-        activeChannels[i].lastFrame = -1;
-        activeChannels[i].priority = 0;
-        activeChannels[i].pitch = 1.0f;
-        activeChannels[i].pan = 64;
+        gActiveSoundChannels[i].id = SOUND_CHANNEL_FREE;
+        gActiveSoundChannels[i].sound = SOUND_NONE;
+        gActiveSoundChannels[i].continuous = 0;
+        gActiveSoundChannels[i].lastFrame = -1;
+        gActiveSoundChannels[i].priority = 0;
+        gActiveSoundChannels[i].pitch = 1.0f;
+        gActiveSoundChannels[i].pan = SOUND_PAN_CENTER;
 
-        requestedChannels[i].id = -1;
-        requestedChannels[i].sound = -1;
-        requestedChannels[i].continuous = 0;
-        requestedChannels[i].lastFrame = -1;
-        requestedChannels[i].priority = 0;
-        requestedChannels[i].pitch = 1.0f;
-        requestedChannels[i].pan = 64;
+        gRequestedSoundChannels[i].id = SOUND_CHANNEL_FREE;
+        gRequestedSoundChannels[i].sound = SOUND_NONE;
+        gRequestedSoundChannels[i].continuous = 0;
+        gRequestedSoundChannels[i].lastFrame = -1;
+        gRequestedSoundChannels[i].priority = 0;
+        gRequestedSoundChannels[i].pitch = 1.0f;
+        gRequestedSoundChannels[i].pan = SOUND_PAN_CENTER;
     }
 }
 
-int func_800067EC(int sound)
+/* Allocates a sound player id for the given bank sound index, or returns SOUND_CHANNEL_FREE. */
+int soundAllocate(int sound)
 {
-    ALInstrument *inst = soundBank->instArray[0];
-    int id = -1;
+    ALInstrument *inst = gSoundBank->instArray[0];
+    int id = SOUND_CHANNEL_FREE;
 
     if (sound >= 0 && sound < inst->soundCount) {
         ALSound *entry = inst->soundArray[sound];
 
-        id = func_800BFCB0(soundPlayer, entry);
+        id = soundPlayerAllocate(gSoundPlayer, entry);
     }
     return id;
 }
 
-int func_80006844(ALSndPlayer *player, int id)
+/* Returns 1 if the voice decoder input pointer has passed the end of its sample table. */
+int soundIsPastEnd(ALSndPlayer *player, int id)
 {
     ALSoundState *states = player->sndState;
     PVoice *pvoice = states[id].voice.pvoice;
 
-    if (pvoice && (unsigned int)pvoice->decoder.table->base + pvoice->decoder.table->len < (unsigned int)pvoice->decoder.memin) {
+    if (pvoice && (unsigned int)pvoice->decoder.table->base + pvoice->decoder.table->len
+                  < (unsigned int)pvoice->decoder.memin) {
         return 1;
     }
     return 0;
 }
 
-const double D_800E9FB8[] = { 0.05 };     /* minimum pitch */
-const double D_800E9FC0[] = { 64000.0 };  /* volume units per second */
+const double gSoundMinPitch[] = { 0.05 };       /* minimum pitch */
+const double gSoundFadeRate[] = { 64000.0 };    /* volume units per second */
 
-void func_80006898(void)
+/* Updates all sound channels each audio frame, fading, starting, stopping and adjusting voices. */
+void soundUpdate(void)
 {
     int i;
     float pitch;
     double minPitch;
 
-    for (i = 0, minPitch = D_800E9FB8[0]; i < SFX_CHANNELS; i++) {
-        if (requestedChannels[i].continuous && gameFrame != requestedChannels[i].lastFrame &&
-            gameFrame != requestedChannels[i].lastFrame + 1) {
-            double fadeStep = D_800E9FC0[0] * frameTime;
+    for (i = 0, minPitch = gSoundMinPitch[0]; i < SFX_CHANNELS; i++) {
+        if (gRequestedSoundChannels[i].continuous && gFrameNumber != gRequestedSoundChannels[i].lastFrame &&
+            gFrameNumber != gRequestedSoundChannels[i].lastFrame + 1) {
+            double fadeStep = gSoundFadeRate[0] * gFrameSeconds;
 
-            requestedChannels[i].volume -= fadeStep;
-            if (requestedChannels[i].volume <= 0.0) {
-                requestedChannels[i].volume = 0;
-                requestedChannels[i].id = -1;
-                requestedChannels[i].continuous = 0;
-                requestedChannels[i].lastFrame = -1;
+            gRequestedSoundChannels[i].volume -= fadeStep;
+            if (gRequestedSoundChannels[i].volume <= 0.0) {
+                gRequestedSoundChannels[i].volume = 0;
+                gRequestedSoundChannels[i].id = SOUND_CHANNEL_FREE;
+                gRequestedSoundChannels[i].continuous = 0;
+                gRequestedSoundChannels[i].lastFrame = -1;
             }
         }
 
-        /* Release a finished channel or stop it if its input is past the end. */
-        if (activeChannels[i].id != -1) {
-            func_800BFD50(soundPlayer, activeChannels[i].id);
-            if (func_800BFD70(soundPlayer) == 2 || func_800BFD70(soundPlayer) == 0) {
-                if (requestedChannels[i].id == activeChannels[i].id) {
-                    requestedChannels[i].id = -1;
+        /* Drop stopped or releasing channels. The player frees the slot only if playback has stopped. */
+        if (gActiveSoundChannels[i].id != SOUND_CHANNEL_FREE) {
+            soundPlayerSelect(gSoundPlayer, gActiveSoundChannels[i].id);
+            if (soundPlayerGetState(gSoundPlayer) == PLAYBACK_RELEASING
+                || soundPlayerGetState(gSoundPlayer) == PLAYBACK_STOPPED) {
+                if (gRequestedSoundChannels[i].id == gActiveSoundChannels[i].id) {
+                    gRequestedSoundChannels[i].id = SOUND_CHANNEL_FREE;
                 }
-                func_800BFD90(soundPlayer, activeChannels[i].id);
-                activeChannels[i].id = -1;
-                activeChannels[i].sound = -1;
-            } else if (func_80006844(soundPlayer, activeChannels[i].id)) {
-                func_800BFD50(soundPlayer, activeChannels[i].id);
-                func_800BFDE0(soundPlayer);
-                func_800BFE30(soundPlayer, activeChannels[i].id, 0);
-                activeChannels[i].priority = 0;
+                soundPlayerFree(gSoundPlayer, gActiveSoundChannels[i].id);
+                gActiveSoundChannels[i].id = SOUND_CHANNEL_FREE;
+                gActiveSoundChannels[i].sound = SOUND_NONE;
+            } else if (soundIsPastEnd(gSoundPlayer, gActiveSoundChannels[i].id)) {
+                soundPlayerSelect(gSoundPlayer, gActiveSoundChannels[i].id);
+                soundPlayerStop(gSoundPlayer);
+                soundPlayerSetPriority(gSoundPlayer, gActiveSoundChannels[i].id, 0);
+                gActiveSoundChannels[i].priority = 0;
             }
         }
 
         /* Change a playing sound in place. A replacement waits for a free channel. */
-        if (requestedChannels[i].id == activeChannels[i].id) {
-            if (activeChannels[i].id >= 0) {
-                func_800BFD50(soundPlayer, activeChannels[i].id);
-                if (activeChannels[i].volume != requestedChannels[i].volume) {
-                    func_800BFE60(soundPlayer, requestedChannels[i].volume);
-                    activeChannels[i].volume = requestedChannels[i].volume;
+        if (gRequestedSoundChannels[i].id == gActiveSoundChannels[i].id) {
+            if (gActiveSoundChannels[i].id >= 0) {
+                soundPlayerSelect(gSoundPlayer, gActiveSoundChannels[i].id);
+                if (gActiveSoundChannels[i].volume != gRequestedSoundChannels[i].volume) {
+                    soundPlayerSetVolume(gSoundPlayer, gRequestedSoundChannels[i].volume);
+                    gActiveSoundChannels[i].volume = gRequestedSoundChannels[i].volume;
                 }
-                if (activeChannels[i].pitch != requestedChannels[i].pitch) {
-                    pitch = requestedChannels[i].pitch < minPitch ?
-                            minPitch : requestedChannels[i].pitch;
-                    func_800BFEC0(soundPlayer, pitch);
-                    activeChannels[i].pitch = requestedChannels[i].pitch;
+                if (gActiveSoundChannels[i].pitch != gRequestedSoundChannels[i].pitch) {
+                    pitch = gRequestedSoundChannels[i].pitch < minPitch ?
+                            minPitch : gRequestedSoundChannels[i].pitch;
+                    soundPlayerSetPitch(gSoundPlayer, pitch);
+                    gActiveSoundChannels[i].pitch = gRequestedSoundChannels[i].pitch;
                 }
-                if (activeChannels[i].pan != requestedChannels[i].pan) {
-                    func_800BFF20(soundPlayer, requestedChannels[i].pan);
-                    activeChannels[i].pan = requestedChannels[i].pan;
+                if (gActiveSoundChannels[i].pan != gRequestedSoundChannels[i].pan) {
+                    soundPlayerSetPan(gSoundPlayer, gRequestedSoundChannels[i].pan);
+                    gActiveSoundChannels[i].pan = gRequestedSoundChannels[i].pan;
                 }
             }
-        } else if (activeChannels[i].id != -1) {
-            if (activeChannels[i].priority) {
-                func_800BFD50(soundPlayer, activeChannels[i].id);
-                func_800BFDE0(soundPlayer);
-                func_800BFE30(soundPlayer, activeChannels[i].id, 0);
-                activeChannels[i].priority = 0;
+        } else if (gActiveSoundChannels[i].id != SOUND_CHANNEL_FREE) {
+            if (gActiveSoundChannels[i].priority) {
+                soundPlayerSelect(gSoundPlayer, gActiveSoundChannels[i].id);
+                soundPlayerStop(gSoundPlayer);
+                soundPlayerSetPriority(gSoundPlayer, gActiveSoundChannels[i].id, 0);
+                gActiveSoundChannels[i].priority = 0;
             }
-        } else if (requestedChannels[i].sound != -1) {
-            requestedChannels[i].id = func_800067EC(requestedChannels[i].sound);
-            if (requestedChannels[i].id == -1) {
+        } else if (gRequestedSoundChannels[i].sound != SOUND_NONE) {
+            gRequestedSoundChannels[i].id = soundAllocate(gRequestedSoundChannels[i].sound);
+            if (gRequestedSoundChannels[i].id == SOUND_CHANNEL_FREE) {
                 continue;
             }
-            func_800BFD50(soundPlayer, requestedChannels[i].id);
-            pitch = requestedChannels[i].pitch < minPitch ? minPitch : requestedChannels[i].pitch;
-            func_800BFEC0(soundPlayer, pitch);
-            func_800BFE30(soundPlayer, requestedChannels[i].id, requestedChannels[i].priority);
-            func_800BFE60(soundPlayer, requestedChannels[i].volume);
-            func_800BFF20(soundPlayer, requestedChannels[i].pan);
-            func_800BFF80(soundPlayer);
-            activeChannels[i] = requestedChannels[i];
+            soundPlayerSelect(gSoundPlayer, gRequestedSoundChannels[i].id);
+            pitch = gRequestedSoundChannels[i].pitch < minPitch ? minPitch : gRequestedSoundChannels[i].pitch;
+            soundPlayerSetPitch(gSoundPlayer, pitch);
+            soundPlayerSetPriority(gSoundPlayer, gRequestedSoundChannels[i].id, gRequestedSoundChannels[i].priority);
+            soundPlayerSetVolume(gSoundPlayer, gRequestedSoundChannels[i].volume);
+            soundPlayerSetPan(gSoundPlayer, gRequestedSoundChannels[i].pan);
+            soundPlayerPlay(gSoundPlayer);
+            gActiveSoundChannels[i] = gRequestedSoundChannels[i];
         }
     }
 }
 
-/* Empty in PAL, called after each frame. */
-void func_80006C1C(void)
+/* Empty hook after each enabled audio frame. */
+void audioAfterFrame(void)
 {
 }

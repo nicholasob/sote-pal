@@ -1,10 +1,14 @@
+#include "processor.h"
 #include "thread.h"
 
-/* Thread return label after eret in func_800C5388. It calls func_800CCDA0(0). */
-extern const unsigned char D_800C54C8[];
+#define THREAD_STACK_FRAME 16           /* minimum O32 argument save area at top of stack */
 
-void func_800C13B0(OSThread *thread, int id, void (*entry)(void *), void *arg,
-                   void *stack, int priority)
+/* Thread return label after eret in threadDispatch. It calls threadEnd(0). */
+extern const unsigned char threadReturned[];
+
+/* Initializes a thread record and adds it to the list of active threads. */
+void threadCreate(OSThread *thread, int id, void (*entry)(void *), void *arg,
+                  void *stack, int priority)
 {
     register unsigned int mask;
     unsigned int interruptMask;
@@ -15,19 +19,19 @@ void func_800C13B0(OSThread *thread, int id, void (*entry)(void *), void *arg,
     thread->queue = 0;
     thread->pc = (unsigned int)entry;
     thread->a0 = (long long)(int)arg;
-    thread->sp = (long long)(int)stack - 16;
-    thread->ra = (long long)(int)D_800C54C8;
+    thread->sp = (long long)(int)stack - THREAD_STACK_FRAME;
+    thread->ra = (long long)(int)threadReturned;
 
-    interruptMask = 0x003FFF01;
-    thread->status = 0xFF03;
-    thread->rcpMask = (interruptMask & 0x003F0000) >> 16;
-    thread->fpcsr = 0x01000800;
+    interruptMask = CPU_INTR_MASK_ALL;
+    thread->status = CPU_STATUS_INITIAL;
+    thread->rcpMask = (interruptMask & CPU_INTR_RCP_MASK) >> CPU_INTR_RCP_SHIFT;
+    thread->fpcsr = FPU_DEFAULT_CONTROL;
     thread->fpUsed = 0;
     thread->state = THREAD_STOPPED;
     thread->flags = 0;
 
-    mask = func_800C4BE0();
-    thread->activeNext = D_800E9ADC;
-    D_800E9ADC = thread;
-    func_800C4C00(mask);
+    mask = interruptsDisable();
+    thread->activeNext = gActiveThreads;
+    gActiveThreads = thread;
+    interruptsRestore(mask);
 }

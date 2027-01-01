@@ -4,14 +4,15 @@ from collections import defaultdict
 from io import BytesIO
 import struct
 
-from elftools.elf.elffile import ELFFile
 import unicorn as uc
 from unicorn import mips_const as reg
 
 import build
 import cartridge
 import mod_layout
+from quotes import named
 import rom
+from variables import ELFFile
 
 
 def word(image, pc):
@@ -106,11 +107,11 @@ def remove_reset(tool, files, objects, listings, sections, symbols, plan, assets
     path = "src/overlay.c"
     source = rom.ROOT / path
     text = source.read_text(encoding="utf-8")
-    reset = "    D_800D12C4 = 0;\n    D_800D12CC = 0;"
-    point = "func_800077BC(45, 75);"
+    reset = named("    D_800D12C4 = 0;\n    D_800D12CC = 0;")
+    point = named("func_800077BC(45, 75);")
     if text.count(reset) != 1 or text.count(point) != 1:
         raise ValueError("stale overlay reset example")
-    text = text.replace(reset, "    D_800D12CC = 0;").replace(point, "func_800077BC(100, 90);")
+    text = text.replace(reset, named("    D_800D12CC = 0;")).replace(point, named("func_800077BC(100, 90);"))
     inputs, listings = list(objects), list(listings)
     index = list(files).index(path)
     inputs[index], listings[index] = build.check.compile_file(source, path, tool, listing=True, variant=text)
@@ -213,14 +214,14 @@ def exercise(tool, files, objects, listings, sections, symbols, plan, assets, im
              "    if (start < 0x1000 || bytes <= 0 || bytes > 0x100000) {\n"
              "        return;\n    }\n    src = (int *)address;")],
         "src/overlay.c": [
-            ("    func_800210EC(a, b, c, d, e, f, g, h);",
-             "    if (a == c && b == d) {\n        return;\n    }\n"
-             "    func_800210EC(a, b, c, d, e, f, g, h);"),
+            ("    func_800210EC(left, top, right, bottom, red, green, blue, alpha);",
+             "    if (left == right && top == bottom) {\n        return;\n    }\n"
+             "    func_800210EC(left, top, right, bottom, red, green, blue, alpha);"),
             ("    D_800D12D4.x = x;",
              "    if (x < 0) {\n        x = 0;\n    }\n"
              "    if (y < 0) {\n        y = 0;\n    }\n    D_800D12D4.x = x;"),
-            ("    D_800D12C8 = -1;\n    D_800D12C0 = -1;",
-             "    D_800D12C0 = -1;\n    D_800D12C8 = -1;")],
+            ("    D_800D12C8 = ENTRY_NONE;\n    D_800D12C0 = ENTRY_NONE;",
+             "    D_800D12C0 = ENTRY_NONE;\n    D_800D12C8 = ENTRY_NONE;")],
         "src/frame_time.c": [("    if (seed < 0)", "    seed ^= 1;\n    if (seed < 0)")],
     }
     inputs, listings = list(objects), list(listings)
@@ -228,6 +229,7 @@ def exercise(tool, files, objects, listings, sections, symbols, plan, assets, im
         source = rom.ROOT / path
         text = source.read_text(encoding="utf-8")
         for old, replacement in changes:
+            old, replacement = named(old), named(replacement)
             if text.count(old) != 1:
                 raise ValueError(f"stale relocation example in {path}")
             text = text.replace(old, replacement)

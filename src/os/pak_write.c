@@ -1,9 +1,11 @@
-/* guess: the file name. PAL has padding in front of func_800C4580 and behind func_800C47A4. */
+/* guess: the file name. PAL has padding in front of pakWriteBlock and behind pakBuildWritePacket. */
+#include "device.h"
 #include "pak_block.h"
 
-#define FIRST_FREE_BLOCK 7
+#define PROTECTED_BLOCK_END 7
 
-int func_800C4580(OSMesgQueue *queue, int channel, unsigned short address, unsigned char *buffer, int force)
+/* Writes a 32-byte block to the Controller Pak with CRC verification and retries. */
+int pakWriteBlock(OSMesgQueue *queue, int channel, unsigned short address, unsigned char *buffer, int force)
 {
     int result;
     int i;
@@ -12,25 +14,25 @@ int func_800C4580(OSMesgQueue *queue, int channel, unsigned short address, unsig
     int retry;
     unsigned char crc;
 
-    entry = (unsigned char *)&D_80197D20;
-    retry = RETRIES;
-    /* The first blocks hold the pak identification. */
-    if (force != 1 && address < FIRST_FREE_BLOCK && address != 0) {
+    entry = (unsigned char *)&gPakBuffer;
+    retry = INITIAL_RETRY_COUNTER;
+    /* Blocks 1 through 6 need an explicit override. Bank probes can still write block zero. */
+    if (force != 1 && address < PROTECTED_BLOCK_END && address != 0) {
         return 0;
     }
-    func_800CA860();
-    D_80197C10 = COMMAND_WRITE_PAK;
-    func_800C47A4(channel, address, buffer);
-    result = func_800CA8D0(DMA_WRITE, entry);
-    func_800BE6E0(queue, 0, 1);
+    serialAccessAcquire();
+    gSerialPacketCommand = COMMAND_WRITE_PAK;
+    pakBuildWritePacket(channel, address, buffer);
+    result = serialStartDma(DMA_WRITE, entry);
+    messageReceive(queue, 0, QUEUE_WAIT);
     do {
         for (i = 0; i < PIF_WORDS; i++) {
-            D_80197D20.words[i] = 0xFF;
+            gPakBuffer.words[i] = PIF_FILL_BYTE;
         }
-        entry = (unsigned char *)&D_80197D20;
-        D_80197D20.packet.control = 0;
-        result = func_800CA8D0(DMA_READ, &D_80197D20);
-        func_800BE6E0(queue, 0, 1);
+        entry = (unsigned char *)&gPakBuffer;
+        gPakBuffer.packet.control = PIF_CONTROL_NONE;
+        result = serialStartDma(DMA_READ, &gPakBuffer);
+        messageReceive(queue, 0, QUEUE_WAIT);
         if (channel != 0) {
             for (i = 0; i < channel; i++) {
                 entry++;
@@ -39,44 +41,45 @@ int func_800C4580(OSMesgQueue *queue, int channel, unsigned short address, unsig
         format = *(BlockFormat *)entry;
         result = CHANNEL_ERROR(format);
         if (result == 0) {
-            crc = func_800CC720(buffer);
+            crc = pakBlockCrc(buffer);
             if (crc != format.crc) {
-                result = func_800C2564(queue, channel);
+                result = pakCheckChannel(queue, channel);
                 if (result != 0) {
-                    func_800CA8A4();
+                    serialAccessRelease();
                     return result;
                 }
                 result = ERROR_TRANSFER;
             }
         }
     } while (result == ERROR_TRANSFER && retry-- >= 0);
-    func_800CA8A4();
+    serialAccessRelease();
     return result;
 }
 
-void func_800C47A4(int channel, unsigned short address, unsigned char *buffer)
+/* Fills gPakBuffer with a PIF command to write one 32-byte block to channel. */
+void pakBuildWritePacket(int channel, unsigned short address, unsigned char *buffer)
 {
     unsigned char *entry;
     BlockFormat format;
     int i;
 
-    entry = (unsigned char *)&D_80197D20;
+    entry = (unsigned char *)&gPakBuffer;
     for (i = 0; i < PIF_WORDS; i++) {
-        D_80197D20.words[i] = 0;
+        gPakBuffer.words[i] = 0;
     }
-    D_80197D20.packet.control = 1;
-    format.align = 0xFF;
-    format.sendSize = BLOCK_SIZE + 3;
-    format.receiveSize = 1;
+    gPakBuffer.packet.control = PIF_CONTROL_EXECUTE;
+    format.align = PIF_FILL_BYTE;
+    format.sendSize = PAK_WRITE_SEND_BYTES;
+    format.receiveSize = PAK_WRITE_RECV_BYTES;
     format.command = COMMAND_WRITE_PAK;
-    format.address = (address << 5) | func_800CC670(address);
-    format.crc = 0xFF;
+    format.address = (address << 5) | pakAddressCrc(address);
+    format.crc = PIF_FILL_BYTE;
     for (i = 0; i < BLOCK_SIZE; i++) {
         format.data[i] = *buffer++;
     }
     if (channel != 0) {
         for (i = 0; i < channel; i++) {
-            *entry++ = 0;
+            *entry++ = PIF_SKIP_CHANNEL;
         }
     }
     *(BlockFormat *)entry = format;

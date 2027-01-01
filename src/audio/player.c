@@ -1,6 +1,7 @@
 #include "sound.h"
 
-void func_800BFD50(ALSndPlayer *sndp, short id)
+/* Selects the sound slot id targeted by subsequent sound player control calls. */
+void soundPlayerSelect(ALSndPlayer *player, short id)
 {
-    sndp->target = id;
+    player->target = id;
 }

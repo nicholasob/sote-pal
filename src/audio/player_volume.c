@@ -3,22 +3,23 @@
 /* guess: the file name, and that both functions share a file. There is no
  * padding between them, so each could also be a file of its own. IDO places
  * the definitions in reverse order at -O3. */
-extern void func_800C7CDC(ALEventQueue *evtq, ALEvent *evt, int delta);
 
-void func_800BFE60(ALSndPlayer *sndp, short vol)
+/* Posts an event changing the volume of the targeted sound. */
+void soundPlayerSetVolume(ALSndPlayer *player, short volume)
 {
     ALEvent evt;
-    ALSoundState *sState = sndp->sndState;
+    ALSoundState *states = player->sndState;
 
-    evt.type = 3;
-    evt.msg.vol.snd = &sState[sndp->target];
-    evt.msg.vol.vol = vol;
-    func_800C7CDC(&sndp->evtq, &evt, 0);
+    evt.type = AUDIO_EVENT_VOLUME;
+    evt.msg.vol.snd = &states[player->target];
+    evt.msg.vol.vol = volume;
+    audioEventQueuePost(&player->evtq, &evt, 0);
 }
 
-void func_800BFE30(ALSndPlayer *sndp, short id, unsigned char priority)
+/* Sets the priority of sound slot id, without an event. It counts from the next start of the sound. */
+void soundPlayerSetPriority(ALSndPlayer *player, short id, unsigned char priority)
 {
-    ALSoundState *sState = sndp->sndState;
+    ALSoundState *states = player->sndState;
 
-    sState[id].priority = priority;
+    states[id].priority = priority;
 }

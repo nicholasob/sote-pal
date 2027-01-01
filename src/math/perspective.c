@@ -1,17 +1,20 @@
+#include "angles.h"
 #include "fixed.h"
 
-float cosFloat(float x);
-float sinFloat(float x);
-/* fieldOfView is the vertical angle in degrees. wScale, if given, receives 2 / (near + far) as a 0.16 fraction. */
-void func_800C1D30(Mat4 out, unsigned short *wScale, float fieldOfView, float aspect,
-                   float near, float far, float scale)
+#define DEG_TO_RAD 0.017453292222222222 /* pi / 180 */
+#define WSCALE_MAX 0xFFFF
+
+/* Builds a perspective projection matrix. fieldOfView is the vertical angle in degrees;
+ * wScale, if given, receives 2 / (near + far) as a 0.16 fraction. */
+void mat4SetPerspective(Mat4 out, unsigned short *wScale, float fieldOfView, float aspect,
+                        float near, float far, float scale)
 {
     float cotangent;
     int row, column;
 
-    func_800CB530(out);
+    mat4SetIdentity(out);
 
-    fieldOfView *= 0.017453292222222222;
+    fieldOfView *= DEG_TO_RAD;
     cotangent = cosFloat(fieldOfView / 2) / sinFloat(fieldOfView / 2);
 
     out[0][0] = cotangent / aspect;
@@ -29,7 +32,7 @@ void func_800C1D30(Mat4 out, unsigned short *wScale, float fieldOfView, float as
 
     if (wScale != 0) {
         if (near + far <= 2.0) {
-            *wScale = 0xFFFF;
+            *wScale = WSCALE_MAX;
         } else {
             *wScale = 2.0 * 65536.0 / (near + far);
             if (*wScale <= 0) {
@@ -39,11 +42,12 @@ void func_800C1D30(Mat4 out, unsigned short *wScale, float fieldOfView, float as
     }
 }
 
-void func_800C1F60(FixedMat4 out, unsigned short *wScale, float fieldOfView, float aspect,
-                   float near, float far, float scale)
+/* Builds a perspective projection matrix in split 16.16 fixed-point format and optional depth scale. */
+void fixedMat4SetPerspective(FixedMat4 out, unsigned short *wScale, float fieldOfView, float aspect,
+                             float near, float far, float scale)
 {
     Mat4 perspective;
 
-    func_800C1D30(perspective, wScale, fieldOfView, aspect, near, far, scale);
-    func_800CB430(perspective, out);
+    mat4SetPerspective(perspective, wScale, fieldOfView, aspect, near, far, scale);
+    fixedMat4FromMat4(perspective, out);
 }

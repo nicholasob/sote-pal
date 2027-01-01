@@ -5,6 +5,7 @@ import re
 import struct
 import tempfile
 
+from quotes import addressed, named
 from rom import BOOT, BUILD, ROOT
 
 
@@ -12,10 +13,11 @@ def _bank_with_helper(original, definition, target, replacement):
     """Replace the real func_800BFA60 in bank.c and plant a substitute helper."""
     # Move the old helper body to the tail of its only caller. The test
     # can now replace its row without adding an unindexed procedure.
-    start = original.index("static void func_800BFA60")
-    end = original.index("static void func_800BFA68", start)
-    body = original[original.index("{", start) + 1:end].rstrip()[:-1]
-    direct = "    func_800BFA60(s->wavetable, offset, table);"
+    definition, target, replacement = map(named, (definition, target, replacement))
+    start = original.index(named("static void func_800BFA60"))
+    end = original.index(named("static void func_800BFA68"), start)
+    body = original[original.index("{", start) + 1:original.index("\n}\n", start) + 1]
+    direct = named("    func_800BFA60(s->wavetable, offset, table);")
     if original.count(direct) != 1 or original.count(target) != 1:
         raise ValueError(f"stale bank.c target: {target}")
     text = original[:start] + definition + "\n" + original[end:]
@@ -59,8 +61,8 @@ def inline_controls(check, by_name):
             raise ValueError(f"private inline helper with a draft header: {result.error or result.differences}")
         count += 1
         local.unlink()
-        decl = "static void func_800BFA60(ALWaveTable *w, int offset, int table)"
-        for form in ("static void func_800BFA60(w, offset, table)\nALWaveTable *w;\nint offset, table;",
+        decl = named("static void func_800BFA60(ALWaveTable *w, int offset, int table)")
+        for form in (named("static void func_800BFA60(w, offset, table)\nALWaveTable *w;\nint offset, table;"),
                      decl.replace("static void", "void static"),
                      "typedef void Empty;\n" + decl.replace("static void", "static Empty"),
                      decl + ";\n" + decl.removeprefix("static ")):
@@ -270,8 +272,8 @@ def inline_rejections(check, by_name):
                 # and check the two as a unit.
                 if volume.count(target) != 1:
                     raise ValueError(f"stale {caller.file} target: {target}")
-                text = volume.replace("short func_800BFCB0", defn + "\n\nshort func_800BFCB0")
-                text = text.replace(target, repl)
+                text = volume.replace(named("short func_800BFCB0"), named(defn + "\n\nshort func_800BFCB0"))
+                text = text.replace(target, named(repl))
                 pair = [replace(x, file="src/audio/example.c") for x in pair]
             else:
                 text = _bank_with_helper(original, defn, target, repl)
@@ -279,7 +281,7 @@ def inline_rejections(check, by_name):
             res_helper, res_caller = check(pair, draft)
             if not res_caller.passed:
                 raise ValueError(f"{label}: expected caller {caller.symbol} to match PAL, got {res_caller.error or res_caller.differences}")
-            if res_helper.passed or "no inline effect established for func_800BFA60" not in res_helper.error:
+            if res_helper.passed or "no inline effect established for func_800BFA60" not in addressed(res_helper.error):
                 raise ValueError(f"{label}: expected refusal, got passed={res_helper.passed} error={res_helper.error!r}")
             count += 1
 

@@ -5,9 +5,9 @@
 .text
 .set noreorder
 .set noat
-.globl func_800C9900
-.ent func_800C9900
-func_800C9900:
+.globl cacheInvalidateInstructions
+.ent cacheInvalidateInstructions
+cacheInvalidateInstructions:
     blez    a1, done
      nop
     addiu   t3, zero, ICACHE_SIZE
@@ -43,4 +43,4 @@ next_index:
      addiu  t0, t0, ILINE
     jr      ra
      nop
-.end func_800C9900
+.end cacheInvalidateInstructions

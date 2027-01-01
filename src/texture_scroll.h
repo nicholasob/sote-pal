@@ -1,11 +1,11 @@
 #ifndef SOTE_TEXTURE_SCROLL_H
 #define SOTE_TEXTURE_SCROLL_H
 
-/* guess: names. Callers pass a texture or an object that holds one. */
-typedef struct Scroll Scroll;
-typedef struct ScrollOwner ScrollOwner;
+struct Surface;                 /* render_nodes.h */
+struct Mesh;                    /* object.h */
 
-void func_80020FB0(Scroll *scroll, float x, float y);
-void func_8002109C(ScrollOwner *owner, void *source, float x, float y);
+/* x and y are parts of the size of the texture. */
+void textureScrollSurface(struct Surface *surface, float x, float y);
+void textureScroll(struct Mesh *mesh, void *source, float x, float y);
 
 #endif

@@ -1,41 +1,45 @@
-#include "frame_time.h"
 #include "distance.h"
-#include "node_state.h"
+#include "frame_time.h"
+#include "level_state.h"
+#include "random.h"
 #include "scene.h"
+#include "scheduler.h"
 #include "screen.h"
+#include "transform.h"
 #include "view_setup.h"
 #include "os/processor.h"
 
-/* guess: the clock and view calculations share a file. Their constants
- * meet at 800EEDA8, inside a 16-byte alignment unit. */
+/*
+ * The clock of the frame and random numbers, then calculations for planes, triangles and what the camera sees.
+ *
+ * guess: the clock and view calculations share a file. Their constants meet at 800EEDA8, inside a 16-byte alignment
+ * unit.
+ */
 
-/* The scheduler's times in microseconds, see scheduler.c. */
-extern unsigned long long D_800D3EB0;
-extern unsigned long long D_800D3EB8;
-extern unsigned long long D_800D3EC0;
+/* Frame durations are in seconds. The scheduler uses microseconds. */
 
-double D_800E7F90 = -1.0;
-int D_800E7F98 = 0;
-unsigned char D_800E7F9C = 0;
-/* guess: the word before viewTime points at the last counter sample.
+double gFixedFrameTime = -1.0;
+int gResetFrameTime = 0;        /* when nonzero, frameTimeMeasure resets the clock on the next frame */
+unsigned char gRandomSeeded = 0;    /* nonzero once randomNumber has initialized its seed from the cycle counter */
+/* guess: an unused pointer to the most recent counter sample.
  * The address is known. Nothing establishes the original pointer type. */
-unsigned long long *D_800E7FA0 = &D_80190060;
+unsigned long long *D_800E7FA0 = &gTimeCounter;
 
-unsigned long long D_80190060;
-double D_80190068;
-double D_80190070;
-double D_80190078;
-int D_80190080;
+unsigned long long gTimeCounter;
+double gFrameSeconds;
+double gTime;
+double gPreviousTime;
+int gFrameNumber;
 
-/* Seed the game's random sequence from the counter on the first call.
- * The low 32 bits wrap. INT_MIN gives the same bit pattern on negation. */
-int func_800B9750(void)
+/* Returns a random integer. The first call takes the seed from the counter.
+ * The low 32 bits wrap. Negating the most negative 32-bit integer leaves its bit pattern unchanged. */
+int randomNumber(void)
 {
     static int seed;            /* 0x80190084 */
 
-    if (!D_800E7F9C) {
-        seed = func_800BAD48();
-        D_800E7F9C = 1;
+    if (!gRandomSeeded) {
+        seed = counterRead();
+        gRandomSeeded = 1;
     }
     seed = (int)(seed * 1103515245U + 12345U);
     if (seed < 0) {
@@ -44,65 +48,67 @@ int func_800B9750(void)
     return seed;
 }
 
-double D_80190088;
+double gLastTimeRead;           /* seconds value computed and returned by the last timeRead call */
 
 /* The time in seconds. */
-double func_800B97D0(void)
+double timeRead(void)
 {
-    D_80190060 = func_800BAD48();
-    D_80190088 = (float)CYCLES_TO_USEC(D_80190060) / 1000000.0f;
-    return D_80190088;
+    gTimeCounter = counterRead();
+    gLastTimeRead = (float)CYCLES_TO_USEC(gTimeCounter) / 1000000.0f;
+    return gLastTimeRead;
 }
 
 /* Starts the frame count and gives the first frame a duration. */
-void func_800B9858(void)
+void frameTimeStart(void)
 {
-    if (D_800E7F90 <= 0.0) {
-        D_80190068 = 0.05f;
-        D_80190070 = func_800B97D0();
-        D_80190078 = D_80190070 - D_80190068;
+    if (gFixedFrameTime <= 0.0) {
+        gFrameSeconds = 0.05f;
+        gTime = timeRead();
+        gPreviousTime = gTime - gFrameSeconds;
     } else {
-        D_80190068 = D_800E7F90;
+        gFrameSeconds = gFixedFrameTime;
     }
-    D_80190080 = 0;
+    gFrameNumber = 0;
 }
 
-void func_800B98D0(double duration)
+/* Fixes the frame duration in seconds; non-positive values restore real-time measurement. */
+void frameTimeFix(double duration)
 {
-    D_800E7F90 = duration;
+    gFixedFrameTime = duration;
 }
 
-/* Measures the frame, once per frame. */
-void func_800B98DC(void)
+/* Once per frame: how long it took, at least 20 ms, or the fixed step. After gResetFrameTime the clock starts again.
+ * Measured steps have no upper limit here. sequence.c fixes the step and level loading restores the clock. */
+void frameTimeMeasure(void)
 {
-    if (D_800E7F98) {
-        func_800BADCC();
-        D_800D3EC0 = D_800D3EB8 = D_800D3EB0 = CYCLES_TO_USEC(func_800BAD48());
-        D_80190078 = D_80190070 = func_800B97D0();
-        D_80190068 = 0.02;
-        D_800E7F98 = 0;
-    } else if (D_800E7F90 <= 0.0) {
-        D_80190070 = func_800B97D0();
-        D_80190068 = D_80190070 - D_80190078;
-        if (D_80190068 < 0.02) {
-            D_80190068 = 0.02;
+    if (gResetFrameTime) {
+        counterResetHigh();
+        gAudioNextTime = gSchedulerPreviousTime = gSchedulerTime = CYCLES_TO_USEC(counterRead());
+        gPreviousTime = gTime = timeRead();
+        gFrameSeconds = 0.02;
+        gResetFrameTime = 0;
+    } else if (gFixedFrameTime <= 0.0) {
+        gTime = timeRead();
+        gFrameSeconds = gTime - gPreviousTime;
+        if (gFrameSeconds < 0.02) {
+            gFrameSeconds = 0.02;
         }
-        D_80190078 = D_80190070;
+        gPreviousTime = gTime;
     } else {
-        D_80190068 = D_800E7F90;
-        D_80190078 = D_80190070;
-        D_80190070 += D_80190068;
+        gFrameSeconds = gFixedFrameTime;
+        gPreviousTime = gTime;
+        gTime += gFrameSeconds;
     }
-    D_80190080++;
+    gFrameNumber++;
 }
 
-/* guess: left empty. The callers are in func_8003E168 and func_80040478. */
-void func_800B9A64(int unused)
+/* Empty in PAL. bossSeesTarget and bossSetState pass an actor kind or boss name. */
+void debugPrintTag(int unused)
 {
 }
 
-/* Foot of the perpendicular from point to a plane. The plane is a unit normal and its distance from the origin. */
-void func_800B9A6C(const Vec4 plane, const Vec3 point, Vec3 foot)
+/* The point of a plane that is nearest to point. The plane is a unit normal and its dot product with a point on it. */
+void planeNearestPoint(const Vec4 plane, const Vec3 point, Vec3 foot)
 {
     float dot, distance;
 
@@ -116,8 +122,8 @@ void func_800B9A6C(const Vec4 plane, const Vec3 point, Vec3 foot)
     foot[2] += point[2];
 }
 
-/* Point nearest to point on the line segment from a to b. */
-void func_800B9AF4(const Vec3 point, const Vec3 a, const Vec3 b, Vec3 nearest)
+/* The point of the line from a to b that is nearest to point. If the two are almost one, that is a. */
+void segmentNearestPoint(const Vec3 point, const Vec3 a, const Vec3 b, Vec3 nearest)
 {
     float lengthSquared;
     Vec3 edge;
@@ -155,8 +161,8 @@ void func_800B9AF4(const Vec3 point, const Vec3 a, const Vec3 b, Vec3 nearest)
     }
 }
 
-/* Distance from a point to a plane, along the normal. */
-float func_800B9CB0(const Vec4 plane, const Vec3 point)
+/* Signed distance from the point to the plane along its unit normal. */
+float planeDistance(const Vec4 plane, const Vec3 point)
 {
     float dot;
 
@@ -165,7 +171,7 @@ float func_800B9CB0(const Vec4 plane, const Vec3 point)
 }
 
 /* Height of a plane at the x and y of point. */
-float func_800B9CE8(const Vec4 plane, const Vec3 point)
+float planeHeightAt(const Vec4 plane, const Vec3 point)
 {
     float dot, height;
 
@@ -174,14 +180,13 @@ float func_800B9CE8(const Vec4 plane, const Vec3 point)
     return point[2] + height;
 }
 
-/* Cross product in the xy plane. */
-float func_800B9D28(const Vec2 a, const Vec2 b)
+float vec2Cross(const Vec2 a, const Vec2 b)
 {
     return a[0] * b[1] - a[1] * b[0];
 }
 
 /* Tells whether a point lies in a triangle seen along the z axis, for either winding. */
-int func_800B9D4C(const Vec3 point, const Vec3 a, const Vec3 b, const Vec3 c)
+int pointInTriangleXY(const Vec3 point, const Vec3 a, const Vec3 b, const Vec3 c)
 {
     Vec3 ab, bc, ca;
     Vec3 toA, toB, toC;
@@ -205,9 +210,9 @@ int func_800B9D4C(const Vec3 point, const Vec3 a, const Vec3 b, const Vec3 c)
     toC[0] = c[0] - point[0];
     toC[1] = c[1] - point[1];
     toC[2] = c[2] - point[2];
-    sideAB = func_800B9D28(ab, toA);
-    sideBC = func_800B9D28(bc, toB);
-    sideCA = func_800B9D28(ca, toC);
+    sideAB = vec2Cross(ab, toA);
+    sideBC = vec2Cross(bc, toB);
+    sideCA = vec2Cross(ca, toC);
 
     if (sideAB > 0.0f) {
         if (sideBC >= 0.0f && sideCA >= 0.0f) {
@@ -237,16 +242,16 @@ int func_800B9D4C(const Vec3 point, const Vec3 a, const Vec3 b, const Vec3 c)
 }
 
 /* The same for four corners, as the triangles abd and bcd. */
-int func_800B9FA8(const Vec3 point, const Vec3 a, const Vec3 b, const Vec3 c, const Vec3 d)
+int pointInQuadXY(const Vec3 point, const Vec3 a, const Vec3 b, const Vec3 c, const Vec3 d)
 {
     int inside;
 
-    inside = func_800B9D4C(point, a, b, d) || func_800B9D4C(point, b, c, d);
+    inside = pointInTriangleXY(point, a, b, d) || pointInTriangleXY(point, b, c, d);
     return inside;
 }
 
 /* Order of two strings: -1, 0 or 1. */
-int func_800B9FF8(const unsigned char *a, const unsigned char *b)
+int stringCompare(const unsigned char *a, const unsigned char *b)
 {
     while (*a != 0) {
         if (*b == 0) {
@@ -267,28 +272,20 @@ int func_800B9FF8(const unsigned char *a, const unsigned char *b)
     return -1;
 }
 
-#define CHILDREN 0x4000         /* bit of a node type, see src/object.h */
-#define TYPE_MESHES 0x3064
-#define TYPE_GROUP 0x5064       /* guess: a plain list of children */
-#define TYPE_SELECT 0x5065      /* a node that shows one child, chosen by func_800114E8 */
-
-#define NODE_HIDDEN 0           /* guess: from the chosen child in func_800BA5C8 */
-#define NODE_SHOWN 0xFFFF
-
 /* guess: a macro. The loads at 0x800BA118 match only if the three assignments stand on one line. */
 #define VEC3_COPY(out, v) ((out)[0] = (v)[0], (out)[1] = (v)[1], (out)[2] = (v)[2])
 
 /* Tells whether a sphere can be outside the view, and hides or shows its node. */
-int func_800BA070(const Vec3 point, float radius, Node *node)
+int nodeCullSphere(const Vec3 point, float radius, Node *node)
 {
-    return func_800BA0A4(point, radius, node, 0, 0.342f);
+    return nodeCullSphereAngle(point, radius, node, 0, 0.342f); /* cos(70 deg) */
 }
 
 /*
- * Returns 0 and shows the node if the sphere is near the camera, or if its center, left or right edge
- * is within the angle whose cosine is limit. Otherwise returns 1 and hides the node.
+ * Returns 0 and shows the node if the sphere is nearer to the camera than three radii, whatever the height, or if its
+ * center, left or right edge is within the angle whose cosine is limit. Otherwise returns 1 and hides the node.
  */
-int func_800BA0A4(const Vec3 point, float radius, Node *node, int unused, float limit)
+int nodeCullSphereAngle(const Vec3 point, float radius, Node *node, int unused, float limit)
 {
     Mat4 camera;
     Vec3 toCenter;
@@ -297,12 +294,12 @@ int func_800BA0A4(const Vec3 point, float radius, Node *node, int unused, float 
     Vec3 up;
     Vec3 side;
     int outside = 1;
-    float distance;
+    float distanceSquared;
 
     if (radius < 0.0) {
         radius = -radius;
     }
-    func_80010B54(camera, &D_80113100.camera);
+    mat4FromPose(camera, &gLevelState.camera);
     toCenter[0] = point[0] - camera[3][0];
     toCenter[1] = point[1] - camera[3][1];
     toCenter[2] = point[2] - camera[3][2];
@@ -314,8 +311,8 @@ int func_800BA0A4(const Vec3 point, float radius, Node *node, int unused, float 
     vec3Cross(side, forward, up);
     vec3Normalize(side);
 
-    distance = vec2DistanceSquared(point, camera[3]);
-    if (distance < (radius * 3.0f) * (radius * 3.0f)) {
+    distanceSquared = vec2DistanceSquared(point, camera[3]);
+    if (distanceSquared < (radius * 3.0f) * (radius * 3.0f)) {
         outside = 0;
     }
     if (outside) {
@@ -348,9 +345,9 @@ int func_800BA0A4(const Vec3 point, float radius, Node *node, int unused, float 
 
     if (node != 0) {
         if (outside) {
-            func_8001193C(node, 0, NODE_HIDDEN, 0, 0);
+            HIDE_NODE(node);
         } else {
-            func_8001193C(node, 0, NODE_SHOWN, 0, 0);
+            SHOW_NODE(node);
         }
     }
     return outside;
@@ -360,7 +357,7 @@ int func_800BA0A4(const Vec3 point, float radius, Node *node, int unused, float 
  * Shows one of the detail levels below a node. The levels are the last children that are groups with a
  * single mesh node; the children before them are searched in turn.
  */
-void func_800BA404(Node *node, int level)
+void nodeShowDetailBelow(Node *node, int level)
 {
     Node *child;
     int i;
@@ -369,14 +366,14 @@ void func_800BA404(Node *node, int level)
     int levels;
     int count;
 
-    if (node != 0 && (func_800114F8(node) & CHILDREN)) {
-        count = func_80011500(node);
+    if (node != 0 && (nodeGetType(node) & NODE_CHILDREN)) {
+        count = nodeCountChildren(node);
         failed = 0;
         levels = 0;
         for (i = count - 1; i >= 0 && !failed; i--) {
-            child = func_80011508(node, i);
-            if (func_800114F8(child) == TYPE_GROUP && func_80011500(child) == 1 &&
-                func_800114F8(func_80011508(child, 0)) == TYPE_MESHES) {
+            child = nodeGetChild(node, i);
+            if (nodeGetType(child) == NODE_GROUP && nodeCountChildren(child) == 1 &&
+                nodeGetType(nodeGetChild(child, 0)) == NODE_MESHES) {
                 levels++;
             } else {
                 failed = 1;
@@ -385,29 +382,29 @@ void func_800BA404(Node *node, int level)
         if (levels >= 2 && level < levels) {
             for (i = 0; i < levels; i++) {
                 index = count - levels + i;
-                child = func_80011508(node, index);
+                child = nodeGetChild(node, index);
                 if (i == level) {
-                    func_8001193C(child, 0, NODE_SHOWN, 0, 0);
+                    SHOW_NODE(child);
                 } else {
-                    func_8001193C(child, 0, NODE_HIDDEN, 0, 0);
+                    HIDE_NODE(child);
                 }
             }
         } else {
             levels = 0;
         }
         for (i = 0; i < count - levels; i++) {
-            child = func_80011508(node, i);
-            if (func_800114F8(child) & CHILDREN) {
-                func_800BA404(child, level);
+            child = nodeGetChild(node, i);
+            if (nodeGetType(child) & NODE_CHILDREN) {
+                nodeShowDetailBelow(child, level);
             }
         }
     }
 }
 
 /* Finds the detail level for the distance to the camera and shows it. A negative distance ends the list. */
-int func_800BA5C8(const Vec3 point, Node *node, const float *distances, int flags)
+int nodeShowDetail(const Vec3 point, Node *node, const float *distances, int flags)
 {
-    float distance;
+    float distanceSquared;
     int level;
     int count;
     int i;
@@ -416,26 +413,26 @@ int func_800BA5C8(const Vec3 point, Node *node, const float *distances, int flag
     if (distances == 0 || distances[0] < 0.0f) {
         return -1;
     }
-    distance = vec3DistanceSquared(point, D_80113100.camera.position);
+    distanceSquared = vec3DistanceSquared(point, gLevelState.camera.position);
     level = 0;
-    while (distances[level] >= 0.0f && distances[level] * distances[level] < distance) {
+    while (distances[level] >= 0.0f && distances[level] * distances[level] < distanceSquared) {
         level++;
     }
     if (node != 0) {
         if (flags & DETAIL_NESTED) {
-            func_800BA404(node, level);
+            nodeShowDetailBelow(node, level);
         } else if (flags & DETAIL_CHILDREN) {
-            if (func_800114F8(node) & CHILDREN) {
-                count = func_80011500(node);
+            if (nodeGetType(node) & NODE_CHILDREN) {
+                count = nodeCountChildren(node);
                 if (level >= count - 1) {
                     level = count - 1;
                 }
                 for (i = 0; i < count; i++) {
-                    child = func_80011508(node, i);
+                    child = nodeGetChild(node, i);
                     if (i == level) {
-                        func_8001193C(child, 0, NODE_SHOWN, 0, 0);
+                        SHOW_NODE(child);
                     } else {
-                        func_8001193C(child, 0, NODE_HIDDEN, 0, 0);
+                        HIDE_NODE(child);
                     }
                 }
             }
@@ -444,8 +441,8 @@ int func_800BA5C8(const Vec3 point, Node *node, const float *distances, int flag
     return level;
 }
 
-/* Selects a detail level in every selecting node below a node. */
-void func_800BA760(Node *node, int level)
+/* Selects a detail level in the node and in every selecting node below the part that it chooses. */
+void nodeSelectBelow(Node *node, int level)
 {
     int type;
     int count;
@@ -454,51 +451,51 @@ void func_800BA760(Node *node, int level)
     if (node == 0) {
         return;
     }
-    type = func_800114F8(node);
-    if (type & CHILDREN) {
-        count = func_80011500(node);
+    type = nodeGetType(node);
+    if (type & NODE_CHILDREN) {
+        count = nodeCountChildren(node);
         if (count > 0) {
-            if (type == TYPE_SELECT) {
+            if (type == NODE_CHOICE) {
                 i = level;
                 if (i >= count) {
                     i = count - 1;
                 }
-                func_800114E8(node, i);
-                func_800BA760(func_80011508(node, i), level);
+                nodeSelect(node, i);
+                nodeSelectBelow(nodeGetChild(node, i), level);
             } else {
                 for (i = 0; i < count; i++) {
-                    func_800BA760(func_80011508(node, i), level);
+                    nodeSelectBelow(nodeGetChild(node, i), level);
                 }
             }
         }
     }
 }
 
-/* The same as func_800BA5C8 for selecting nodes. */
-int func_800BA834(const Vec3 point, Node *node, const float *distances)
+/* The same as nodeShowDetail for selecting nodes. */
+int nodeSelectDetail(const Vec3 point, Node *node, const float *distances)
 {
-    float distance;
+    float distanceSquared;
     int level;
 
     if (distances == 0 || distances[0] < 0.0f) {
         return -1;
     }
-    distance = vec3DistanceSquared(point, D_80113100.camera.position);
+    distanceSquared = vec3DistanceSquared(point, gLevelState.camera.position);
     level = 0;
-    while (distances[level] >= 0.0f && distances[level] * distances[level] < distance) {
+    while (distances[level] >= 0.0f && distances[level] * distances[level] < distanceSquared) {
         level++;
     }
-    func_800BA760(node, level);
+    nodeSelectBelow(node, level);
     return level;
 }
 
 /* guess: 16 unused bytes between the double at 80190088 and the view
  * matrix. Four floats and two doubles occupy the same interval. */
 unsigned char D_80190090[16];
-Mat4 D_801900A0;         /* guess: world to clip space */
+Mat4 gViewProjectMatrix; /* camera-relative coordinates (with swapped axes) to clip space */
 
 /* Transforms a point to homogeneous coordinates. */
-void func_800BA908(Vec4 out, const Vec3 v, const Mat4 m)
+void mat4TransformHomogeneous(Vec4 out, const Vec3 v, const Mat4 m)
 {
     out[0] = m[0][0] * v[0] + m[1][0] * v[1] + m[2][0] * v[2] + m[3][0];
     out[1] = m[0][1] * v[0] + m[1][1] * v[1] + m[2][1] * v[2] + m[3][1];
@@ -507,7 +504,7 @@ void func_800BA908(Vec4 out, const Vec3 v, const Mat4 m)
 }
 
 /* Rotates by the transposed matrix, which is the inverse of a rotation. */
-void func_800BA9EC(Vec4 out, const Vec3 v, const Mat4 m)
+void mat4RotateTranspose(Vec4 out, const Vec3 v, const Mat4 m)
 {
     out[0] = m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2];
     out[1] = m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2];
@@ -515,10 +512,10 @@ void func_800BA9EC(Vec4 out, const Vec3 v, const Mat4 m)
     out[3] = 1.0f;
 }
 
-/* Projects a point to the screen. Returns 0 if it is behind the camera, 1 off the screen and 2 on it. */
-int func_800BAA8C(const Vec3 point, Vec3 screen)
+/* Projects a point to the screen and returns PROJECT_*. Behind the camera it leaves screen as it is. */
+int viewProjectPoint(const Vec3 point, Vec3 screen)
 {
-    static float viewTime = -1000000.0f;    /* value of D_80190078 when D_801900A0 was made */
+    static float viewTime = -1000000.0f;    /* gPreviousTime rounded to float at the last matrix update */
     int width, height;
     int result;
     Vec4 clip;
@@ -526,9 +523,9 @@ int func_800BAA8C(const Vec3 point, Vec3 screen)
     Mat4 view;
     Mat4 product;
 
-    if (D_80190078 > viewTime) {
-        viewTime = D_80190078;
-        mat4Multiply(product, D_801944E0.transform.parent, D_801944E0.transform.local);
+    if (gPreviousTime > viewTime) {
+        viewTime = gPreviousTime;
+        mat4Multiply(product, gView.transform.parent, gView.transform.local);
         view[3][3] = 1.0f;
         view[0][0] = product[0][0];
         view[0][1] = product[2][0];
@@ -545,67 +542,68 @@ int func_800BAA8C(const Vec3 point, Vec3 screen)
         view[0][3] = 0.0f;
         view[1][3] = 0.0f;
         view[2][3] = 0.0f;
-        mat4Multiply(D_801900A0, view, D_801944E0.projection);
+        mat4Multiply(gViewProjectMatrix, view, gView.projection);
     }
 
     offset[0] = -point[0];
     offset[1] = -point[2];
     offset[2] = point[1];
-    offset[0] += D_80113100.camera.position[0];
-    offset[1] += D_80113100.camera.position[2];
-    offset[2] -= D_80113100.camera.position[1];
-    width = D_800D5BD4[D_800D5BD0].width;
-    height = D_800D5BD4[D_800D5BD0].height;
-    func_800BA908(clip, offset, D_801900A0);
+    offset[0] += gLevelState.camera.position[0];
+    offset[1] += gLevelState.camera.position[2];
+    offset[2] -= gLevelState.camera.position[1];
+    width = gScreenModes[gScreenMode].width;
+    height = gScreenModes[gScreenMode].height;
+    mat4TransformHomogeneous(clip, offset, gViewProjectMatrix);
     if (clip[3] < -0.01) {
         screen[0] = (clip[0] / clip[3] + 1.0f) * (width / 2);
         screen[1] = (1.0f - clip[1] / clip[3]) * (height / 2);
         screen[2] = clip[2] / clip[3];
         if (screen[0] <= 0 || screen[0] >= width || screen[1] <= 0 || screen[1] >= height) {
-            return 1;
+            return PROJECT_OFF_SCREEN;
         }
-        return 2;
+        return PROJECT_ON_SCREEN;
     }
-    return 0;
+    return PROJECT_BEHIND;
 }
 
-unsigned int D_800E7FA8 = 0;
-unsigned int D_800E7FAC = 0;
+unsigned int gCounterHigh = 0;  /* upper 32 bits of the 64-bit cycle counter, incremented on 32-bit wrap */
+unsigned int gCounterLastLow = 0;   /* previous 32-bit hardware count compared in counterRead to detect wraparound */
 
 #pragma pack(1)
 typedef struct Misaligned {
-    char unk0;
+    char pad;
     int value;
 } Misaligned;
 #pragma pack()
 
 /* guess: stops the game on purpose, by writing to address 1. */
-void func_800BAD38(void)
+void debugTrap(void)
 {
     ((Misaligned *)0)->value = 1;
 }
 
 /* The counter with 64 bits. It must be read at least once per overflow of the lower half. */
-unsigned long long func_800BAD48(void)
+unsigned long long counterRead(void)
 {
-    unsigned int count = func_800C3510();
+    unsigned int count = cpuGetCount();
     unsigned int high;
 
-    if (count < D_800E7FAC) {
-        D_800E7FA8++;
+    if (count < gCounterLastLow) {
+        gCounterHigh++;
     }
-    D_800E7FAC = count;
-    high = D_800E7FA8;
+    gCounterLastLow = count;
+    high = gCounterHigh;
     return ((unsigned long long)high << 32) + count;
 }
 
-void func_800BADCC(void)
+/* Resets the upper 32-bit overflow counter of the 64-bit cycle clock. */
+void counterResetHigh(void)
 {
-    D_800E7FA8 = 0;
+    gCounterHigh = 0;
 }
 
 /* scale * |x| to the power, at most limit, with the sign of x. */
-float func_800BADD8(float x, int power, float scale, float limit)
+float signedPower(float x, int power, float scale, float limit)
 {
     float result;
     int negative = 1;

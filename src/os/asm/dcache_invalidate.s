@@ -6,9 +6,9 @@
 .text
 .set noreorder
 .set noat
-.globl func_800BE520
-.ent func_800BE520
-func_800BE520:
+.globl cacheInvalidateData
+.ent cacheInvalidateData
+cacheInvalidateData:
     blez    a1, done
      nop
     addiu   t3, zero, DCACHE_SIZE
@@ -64,4 +64,4 @@ next_index:
      addiu  t0, t0, DLINE
     jr      ra
      nop
-.end func_800BE520
+.end cacheInvalidateData

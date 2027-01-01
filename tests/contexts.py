@@ -11,6 +11,7 @@ import unicorn as uc
 from unicorn import mips_const as reg
 from os_calls import ACCESS, watch
 from resources import RAM, SOURCE, STACK, machine, o32
+from quotes import named
 from rom import BOOT, BUILD, ROOT
 
 EXCEPTION, POST, YIELD, INSERT, POP, DISPATCH = 0x800C4C60, 0x800C51B8, 0x800C52A0, 0x800C5330, 0x800C5378, 0x800C5388
@@ -20,7 +21,7 @@ THREAD_RETURN, DESTROY = 0x800C54C8, 0x800CCDA0
 # This layout is private to the simulated C image. The exception and queue
 # drafts occupy more space than their PAL entry points permit.
 PLACEMENT = {pc: 0x80310000 + i * 0x2000 for i, pc in enumerate(ROUTINES)}
-LINKS = {f"func_{pc:08X}": addr for pc, addr in PLACEMENT.items()}
+LINKS = {named(f"func_{pc:08X}"): addr for pc, addr in PLACEMENT.items()}
 LINKS.update({name: 0x80320000 + i * 0x1000 for i, name in enumerate(HELPERS)})
 PLACEMENT[THREAD_RETURN] = LINKS["threadReturn"]
 LINKS.update(cpuRegisters=0x80300080, cpuExceptionReturn=0x80300090, cpuOverflow=0x803000A0)
@@ -384,14 +385,16 @@ def controls(items, model_check, memory, mask_table):
     examples = (
         ("thread->priority < D_800E9AD8->priority", "thread->priority <= D_800E9AD8->priority", "events and registers"),
         ("i = 10; i < 16", "i = 9; i < 16", "80200400"),
-        ("SP_STATUS = 8;", "SP_STATUS = 4;", "events and registers"),
-        ("RDB_READ_INTR = 0;", "RDB_WRITE_INTR = 0;", "events and registers"),
-        ("thread->status = status | EXL;", "thread->status = status;", "80200400"),
+        ("COPROC_STATUS_REG = COPROC_CLEAR_INTR;", "COPROC_STATUS_REG = 4;", "events and registers"),
+        ("DEBUG_READ_INTR_REG = 0;", "DEBUG_WRITE_INTR_REG = 0;", "events and registers"),
+        ("thread->status = status | CPU_STATUS_EXCEPTION_LEVEL;", "thread->status = status;", "80200400"),
         ("D_800E9EC4 == 0x7FFFFFFFU", "D_800E9EC4 == 0x80000000U", "overflow"),
-        ("if (pending & IP_SOFT0)", "if (cause & IP_SOFT0)", "events and registers", irq_case(255, enabled=2)),
-        ("if (pending & (IP_DEBUG_READ | IP_DEBUG_WRITE))", "if (pending & IP_DEBUG_READ)",
+        ("if (pending & CPU_INTR_SOFT0)", "if (cause & CPU_INTR_SOFT0)", "events and registers",
+         irq_case(255, enabled=2)),
+        ("if (pending & (CPU_INTR_DEBUG_READ | CPU_INTR_DEBUG_WRITE))", "if (pending & CPU_INTR_DEBUG_READ)",
          "events and registers", irq_case(0, late=0xA0)),
-        ("(pending & IP_DEBUG_READ)) {", "(pending & IP_DEBUG_READ) && !(pending & IP_DEBUG_WRITE)) {",
+        ("(pending & CPU_INTR_DEBUG_READ)) {",
+         "(pending & CPU_INTR_DEBUG_READ) && !(pending & CPU_INTR_DEBUG_WRITE)) {",
          "events and registers", irq_case(0x60)),
         # Each of these changes leaves the final bytes intact.
         ("(unsigned int)regs->ra", "(unsigned int)thread->ra", "thread records"),
@@ -405,6 +408,7 @@ def controls(items, model_check, memory, mask_table):
     with TemporaryDirectory(dir=BUILD) as folder:
         override = Path(folder, Path(path).name)
         for before, after, reason, *cases in examples:
+            before, after = named(before), named(after)
             if src.count(before) != 1:
                 raise ValueError(f"update the switch control for {before}")
             override.write_text(src.replace(before, after), newline="\n")

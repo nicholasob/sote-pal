@@ -1,35 +1,23 @@
+#include "actor.h"
 #include "actor_update.h"
-#include "frame_time.h"
-#include "overlay.h"
-#include "render.h"
 #include "level.h"
 #include "main_init.h"
+#include "overlay.h"
 
-#define ACTOR_OFF 0x1000        /* guess: neither updated nor drawn */
-#define LIST_STOPS 0x40         /* guess: not updated while D_800DDE34 is set */
+/*
+ * The steps for all actors: prepare when a level is loaded, then update, late update and drawing in every frame. Each
+ * calls the routines that actor_init.c has entered for the kinds.
+ */
 
-/* guess: values of D_800DDE20, see hud_state.h */
-#define GAME_WON 3
-#define GAME_OVER 4
-#define GAME_AGAIN 6
-#define GAME_LEFT 7
-
-extern int D_800DDE20;                  /* state of the game */
-extern int D_800DDE2C;                  /* the game is paused */
-extern int D_800DDE34;
-extern short D_800DDE40;                /* overlay */
-extern int D_800DDE48;                  /* frames until the pause */
-
-void func_800276B0(int level);
-
-void func_80026090(void)
+/* Prepares every actor whose kind has a routine for it. In this version none has. */
+void actorInitAll(void)
 {
     ActorList **entry;
     ActorList *list;
     Actor *actor;
     short i;
 
-    for (entry = D_80113E00; *entry != 0; entry++) {
+    for (entry = gActorLists; *entry != 0; entry++) {
         list = *entry;
         if (list->init != 0) {
             actor = list->actors;
@@ -44,73 +32,77 @@ void func_80026090(void)
     }
 }
 
-/* calls one routine for every actor of the lists that are not stopped */
+/* Calls one routine for every actor that is not off. The cheat gActorsStopped leaves out the kinds with ACTOR_STOPS. */
 #define UPDATE_ACTORS(routine) \
-    for (entry = D_80113E00; *entry != 0; entry++) { \
+    for (entry = gActorLists; *entry != 0; entry++) { \
         list = *entry; \
-        if (list->routine != 0 && (!(list->flags & LIST_STOPS) || D_800DDE34 == 0)) { \
+        if (list->routine != 0 && (!(list->flags & ACTOR_STOPS) || gActorsStopped == 0)) { \
             actor = list->actors; \
             for (i = 0; i < list->count; i++) { \
                 if (!(actor->flags & ACTOR_OFF)) { \
                     list->routine(actor); \
                 } \
                 actor = NEXT_ACTOR(actor, list); \
-                func_800192D0(); \
+                audioKeepRunning(); \
             } \
         } \
     }
 
-void func_80026150(void)
+/* First pass over the actors, not during a pause. Except in the first frame of a level, mainRun has already drawn
+ * the scene in renderFrameStart. While an overlay is shown, only that goes on, and the end of the level. */
+void actorUpdateAll(void)
 {
     ActorList **entry;
     ActorList *list;
     Actor *actor;
     short i;
 
-    if (D_800DDE48 == 1) {
-        func_800264D0(-1);
+    if (gPauseDelay == 1) {
+        gamePause(PAUSE_TOGGLE);
     }
-    if (D_800DDE48 > 0) {
-        D_800DDE48--;
+    if (gPauseDelay > 0) {
+        gPauseDelay--;
     }
-    if (D_800DDE2C == 1) {
+    if (gPaused == 1) {
         return;
     }
-    if (D_800DDE40 != 0) {
-        func_80007A6C(32, 33);
-        if (D_800DDE20 == GAME_WON || D_800DDE20 == GAME_LEFT) {
-            func_800276B0(-1);
-        } else if (D_800DDE20 == GAME_OVER) {
-            func_800276B0(-2);
-        } else if (D_800DDE20 == GAME_AGAIN) {
-            func_800276B0(D_8013E4E6);
+    if (gOverlayKind != 0) {
+        overlayUpdate(ENTRY_STATIC_1, ENTRY_STATIC_2);
+        if (gGameState == GAME_WON || gGameState == GAME_LEFT) {
+            levelLeave(TO_NEXT_LEVEL);
+        } else if (gGameState == GAME_LOST) {
+            levelLeave(TO_GAME_OVER);
+        } else if (gGameState == GAME_AGAIN) {
+            levelLeave(gLevel);
         }
         return;
     }
     UPDATE_ACTORS(update)
 }
 
-void func_800262FC(void)
+/* Second step of a frame, in which most actors move. */
+void actorUpdateLateAll(void)
 {
     ActorList **entry;
     ActorList *list;
     Actor *actor;
     short i;
 
-    if (D_800DDE2C == 1 || D_800DDE40 != 0) {
+    if (gPaused == 1 || gOverlayKind != 0) {
         return;
     }
     UPDATE_ACTORS(updateLate)
 }
 
-void func_8002640C(void)
+/* Third step: all actors in the actor lists give their nodes their places, also while the game is paused. */
+void actorDrawAll(void)
 {
     ActorList **entry;
     ActorList *list;
     Actor *actor;
     short i;
 
-    for (entry = D_80113E00; *entry != 0; entry++) {
+    for (entry = gActorLists; *entry != 0; entry++) {
         list = *entry;
         if (list->draw != 0) {
             actor = list->actors;
@@ -120,7 +112,7 @@ void func_8002640C(void)
                 }
                 actor = NEXT_ACTOR(actor, list);
             }
-            func_800192D0();
+            audioKeepRunning();
         }
     }
 }

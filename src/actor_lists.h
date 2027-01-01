@@ -3,40 +3,87 @@
 
 #include "actor.h"
 
-/* func_80011DB4 copies each list header and saves its actors pointer. */
-extern ActorList D_80113E08;    /* 'Dfob' */
-extern Actor *D_80113E30;
-extern ActorList D_80113E38;    /* 'Dspt' */
-extern Actor *D_80113E60;
-extern ActorList D_80113E68;    /* 'Anim' */
-extern Actor *D_80113E90;
-extern ActorList D_80113E98;    /* 'Astr' */
-extern Actor *D_80113EC0;
-extern ActorList D_80113EC8;    /* 'AstF' */
-extern Actor *D_80113EF0;
-extern ActorList D_80113EF8;    /* 'Bike' */
-extern Actor *D_80113F20;
-extern ActorList D_80113F28;    /* 'Blok' */
-extern Actor *D_80113F50;
-
-extern ActorList D_80113F88;    /* 'Bmap' */
-extern Actor *D_80113FB0;
-extern ActorList D_80113FB8;    /* 'Boss' */
-extern Actor *D_80113FE0;
-extern ActorList D_80113FE8;    /* 'Boxx' */
-extern Actor *D_80114010;
-
-extern ActorList D_80114048;    /* 'Chor' */
-extern Actor *D_80114070;
-extern ActorList D_80114078;    /* 'Door' */
-extern Actor *D_801140A0;
-extern ActorList D_801140A8;    /* 'r2d2' */
-extern Actor *D_801140D0;
-extern ActorList D_801140D8;    /* 'Humn' */
-extern Actor *D_80114100;
-extern ActorList D_80114108;    /* 'Info' */
-extern Actor *D_80114130;
-extern ActorList D_80114138;    /* 'Misl' */
-extern Actor *D_80114160;
+/*
+ * One list for each kind of actor, in the order of the memory. The levels bring the actors. actor_init.c copies each
+ * list and keeps the pointer to its actors.
+ */
+extern ActorList gPropList;             /* 'Dfob' */
+extern Actor *gProps;
+extern ActorList gSequenceList;         /* 'Dspt' */
+extern Actor *gSequences;
+extern ActorList gClipActorList;        /* 'Anim' */
+extern Actor *gClipActors;
+extern ActorList gAsteroidList;         /* 'Astr' */
+extern Actor *gAsteroids;
+extern ActorList gAsteroidFieldList;    /* 'AstF' */
+extern Actor *gAsteroidFields;
+extern ActorList gBikeList;             /* 'Bike' */
+extern Actor *gBikes;
+extern ActorList gBlockList;            /* 'Blok' */
+extern Actor *gBlocks;
+extern ActorList gPictureList;          /* 'Bmap' */
+extern Actor *gPictures;
+extern ActorList gBossList;             /* 'Boss' */
+extern Actor *gBosses;
+extern ActorList gBoxList;              /* 'Boxx' */
+extern Actor *gBoxes;
+extern ActorList gShipTurretList;       /* 'Chor' */
+extern Actor *gShipTurrets;
+extern ActorList gDoorList;             /* 'Door' */
+extern Actor *gDoors;
+extern ActorList gDroidList;            /* 'r2d2' */
+extern Actor *gDroids;
+extern ActorList gHumanList;            /* 'Humn' */
+extern Actor *gHumans;
+extern ActorList gMoverList;            /* 'Info' */
+extern Actor *gMovers;
+extern ActorList gMissileList;          /* 'Misl' */
+extern Actor *gMissiles;
+extern ActorList gOutriderList;         /* guess: 'OutR', no level has one */
+extern Actor *gOutriders;
+extern ActorList gPatrolList;           /* 'Patr' */
+extern Actor *gPatrols;
+extern ActorList gPlatformList;         /* 'Plat' */
+extern Actor *gPlatforms;
+extern ActorList gProbeList;            /* 'PRBT' */
+extern Actor *gProbes;
+extern ActorList gGunList;              /* 'rbgn' */
+extern Actor *gGuns;
+extern ActorList gSpeederList;          /* 'Spdr' */
+/* gSpeeders: see speeder.h */
+extern ActorList gShipList;             /* 'Stft' */
+extern Actor *gShips;
+extern ActorList gTargetList;           /* 'TTar' */
+extern Actor *gTargets;
+extern ActorList gTextureAnimList;      /* 'TxAn' */
+extern Actor *gTextureAnims;
+extern ActorList gTieFighterList;       /* 'TieF' */
+/* gTieFighters: see tie_flight.h */
+extern ActorList gTrooperList;          /* 'Trop' */
+extern Actor *gTroopers;
+extern ActorList gAtatList;             /* 'ATAT' */
+extern Actor *gAtats;
+extern ActorList gAtstList;             /* 'ATST' */
+extern Actor *gAtsts;
+extern ActorList gTurretList;           /* 'Gun!' */
+extern Actor *gTurrets;
+extern ActorList gShotList;             /* 'Blst' */
+/* gShots: see shot.h */
+extern ActorList gParticleList;         /* 'Expl' */
+/* gParticles: see particles.h */
+extern ActorList gShieldList;           /* 'EShd' */
+extern Actor *gShields;
+extern ActorList gDollyList;            /* 'Doly' */
+extern Actor *gDollies;
+extern ActorList gChaserList;           /* 'Trak' */
+/* gChasers: see chaser.h */
+extern ActorList gTrainList;            /* 'Trai' */
+/* gTrains: see train.h */
+extern ActorList gTrainGunList;         /* 'TGun' */
+extern Actor *gTrainGuns;
+extern ActorList gRailPlayerList;       /* 'HumT' */
+extern Actor *gRailPlayers;
+extern ActorList gTrainTrooperList;     /* 'TTrp' */
+extern Actor *gTrainTroopers;
 
 #endif

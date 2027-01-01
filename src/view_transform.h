@@ -1,22 +1,22 @@
 #ifndef SOTE_VIEW_TRANSFORM_H
 #define SOTE_VIEW_TRANSFORM_H
 
-#include "transform.h"
+#include "matrix.h"
 
 /*
- * guess: names. The callers of func_8001187C pass a block of three matrices:
+ * The callers of viewSetLocalMatrix pass a block of three matrices:
  * the parent placement, the result, and the local placement.
  */
 typedef struct ViewTransform {
     Mat4 parent;                /* 0x00 */
-    Mat4 view;                  /* 0x40, inverse of local * parent with swapped axes */
+    Mat4 view;                  /* 0x40, inverse of parent * local with swapped axes */
     Mat4 local;                 /* 0x80 */
 } ViewTransform;
 
-void func_800115DC(Mat4 m);
-void func_80011738(ViewTransform *transform, const Vec3 position, const Vec3 angles);
-void func_800117A4(ViewTransform *transform, const Vec3 position, const Vec3 angles);
-void func_80011810(const ViewTransform *transform, Vec3 position, Vec3 angles);
-void func_8001187C(ViewTransform *transform, const Mat4 local);
+void mat4ToView(Mat4 m);
+void viewSetParentPose(ViewTransform *transform, const Vec3 position, const Vec3 angles);
+void viewSetLocalPose(ViewTransform *transform, const Vec3 position, const Vec3 angles);
+void viewGetLocalPose(const ViewTransform *transform, Vec3 position, Vec3 angles);
+void viewSetLocalMatrix(ViewTransform *transform, const Mat4 local);
 
 #endif

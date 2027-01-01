@@ -3,17 +3,17 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from io import BytesIO
 
-from elftools.elf.elffile import ELFFile
 from rom import BOOT, ROOT
 from ido_linker import external_addresses as _externals, link_objects
 from sections import DATA_NAME, unmapped_storage
 import assembly
 import ido_order
 import ido_pair
+from variables import ELFFile
 
 HEAD = (
-    "os/pi_start", "os/messages", "audio/heap", "audio/globals", "os/queue",
-    "audio/heap_init", "os/ai", "os/ai_buffer", "os/address", "audio/synth", "audio/frame",
+    "os/pi_start", "os/message_receive", "audio/heap", "audio/globals", "os/queue",
+    "audio/heap_init", "os/ai_frequency", "os/ai_buffer", "os/address", "audio/output_left", "audio/synth",
 )
 SOUND = (
     "audio/dispatch", "audio/bank", "audio/player_allocate", "audio/player",
@@ -21,34 +21,34 @@ SOUND = (
     "audio/player_play", "os/format", "math/cosine", "math/sine", "libc/wide_integer",
 )
 SERVICES = (
-    "os/initialize", "os/ai_status", "os/status", "os/events", "os/sp_task", "os/sp_yield",
-    "os/eeprom", "os/eeprom_store", "os/eeprom_probe", "os/controller_query", "os/controller_io",
-    "os/device", "os/thread", "os/thread_start", "os/vi_manager", "os/vi_black", "os/pi",
-    "os/thread_set_priority", "os/io", "os/vi_event", "math/perspective", "os/video",
+    "os/system_init", "os/ai_status", "os/sp_yielded", "os/events", "os/sp_task", "os/sp_yield",
+    "os/eeprom_read", "os/eeprom_write", "os/eeprom_probe", "os/controller_query", "os/controller_io",
+    "os/vi_init", "os/thread", "os/thread_start", "os/vi_manager", "os/vi_black", "os/pi_manager",
+    "os/thread_set_priority", "os/pi_read", "os/vi_event", "math/perspective", "os/vi_swap_buffer",
 )
 PAK = (
     "os/controller_count", "os/controller", "os/pak_probe", "os/pak_files",
-    "os/pak_file_state", "os/pak_free", "os/pak_check", "os/vi_control", "libc/wide_float",
+    "os/pak_file_state", "os/pak_free", "os/pak_delete", "os/vi_control", "libc/wide_float",
 )
 PFS = (
-    "os/vi_framebuffer", "os/pfs", "os/pfs_io", "os/pak_write", "os/priority",
+    "os/vi_framebuffer", "os/pak_id", "os/pak_read", "os/pak_write", "os/message_send_front",
     "os/pi_queue", "os/message_send",
 )
 AUDIO = tuple("audio/" + name for name in (
-    "filters", "fx_init", "aux_bus", "mixer", "load_filter", "resample", "effects",
-    "aux_mixer", "save", "event", "voice", "voice_start", "voice_pan", "voice_volume",
+    "filters", "fx_init", "attach_effect", "main_bus", "load_filter", "resample", "envelope_mixer",
+    "aux_bus", "save", "event", "voice", "voice_start", "voice_pan", "voice_volume",
     "voice_pitch", "voice_fx", "voice_stop", "voice_free",
 ))
 NAN = ("math/nan",)
 PRINT = ("libc/print", "libc/string")
 MIDDLE = (
-    "os/sp_status_write", "os/sp_pc", "os/sp_dma", "os/sp_busy", "os/eeprom_read",
-    "os/delay", "os/eeprom_io", "os/access", "os/si_dma", "os/vi_swap", "os/time",
-    "os/thread_priority", "os/buffer", "os/pi_access", "os/transfer", "math/fixed",
-    "os/current_time",
+    "os/sp_status_write", "os/sp_pc", "os/sp_dma", "os/sp_busy", "os/eeprom_read_block",
+    "os/timer_start", "os/eeprom_write_block", "os/si_access", "os/si_dma", "os/vi_swap", "os/timer",
+    "os/thread_priority", "os/vi_context", "os/pi_access", "os/device_manager", "math/fixed",
+    "os/timer_time",
 )
 TAIL = (
-    "os/pak_scan", "os/pak_status", "os/pak_alloc", "os/pfs_crc", "os/debug_io",
+    "os/pak_scan", "os/pak_status", "os/pak_find", "os/crc", "os/debug_io",
     "os/debug_send", "os/thread_end", "audio/filter_init", "audio/fx_bus", "audio/copy",
     "libc/print_int", "libc/print_float", "os/si_busy",
 )
@@ -59,9 +59,9 @@ LOADER = ("boot", "boot_main")
 CACHE_START = ("os/asm/dcache_invalidate",)
 FLUSH_ALL = ("os/asm/dcache_all",)
 FLUSH = ("os/asm/dcache_writeback",)
-INTERRUPTS = ("os/asm/count",) + PFS + ("os/asm/interrupt", "os/thread_queue")
+INTERRUPTS = ("os/asm/count",) + PFS + ("os/asm/interrupt", "os/thread_queue_remove")
 EXCEPTION = ("os/asm/exception",)
-AUDIO_START = ("audio/interface", "os/ai_busy", "os/asm/tlb_probe")
+AUDIO_START = ("audio/synth_close", "os/ai_busy", "os/asm/tlb_probe")
 MASK = ("os/asm/mask",)
 HARDWARE = (
     "os/asm/status", "os/asm/fpcsr", "os/si_io", "os/asm/icache_invalidate",
@@ -69,13 +69,13 @@ HARDWARE = (
 )
 MEMORY = ("os/asm/bzero", "os/sp_status_read", "os/asm/bcopy")
 DEVICE_IO = MEMORY + MIDDLE + TAIL[:8]
-END = ("os/asm/compare", "os/asm/cause", "os/counter", "libc/divide")
+END = ("os/asm/compare", "os/asm/cause", "os/atomic", "libc/divide")
 GROUPS = (
-    ("bitmap_text",), ("action_update",), ("geometry", "node_state", "node_update", "actor_init"),
-    ("scheduler",), ("lookup",), ("input_flags",), ("texture_scroll",), ("actor_update",),
-    ("racer_shot",), ("racer_contact",), ("particle_update", "particle_anim"), ("info_actor",), ("patrol",), ("platform",),
-    ("texture_update",), ("main_init",), ("screen_size",), ("os/file_io", "main/800BE510"),
-    ("level_switches",), ("scene_effect",),
+    ("bitmap_text",), ("area_collision",), ("geometry", "level_state", "shadow", "actor_init"),
+    ("scheduler",), ("area",), ("input_flags",), ("texture_scroll",), ("actor_update",),
+    ("shot_draw",), ("block",), ("shield", "turret"), ("mover",), ("patrol",), ("platform",),
+    ("texture_anim",), ("main_init",), ("screen_size",), ("os/file_io", "math/sqrt"),
+    ("prop",), ("door_droid",),
     LOADER, CACHE_START + HEAD[:9], HEAD[9:], FLUSH_ALL + SOUND,
     SERVICES[:20], SERVICES[20:], FLUSH + PAK[:8], PAK[8:],
     INTERRUPTS, EXCEPTION, AUDIO_START + AUDIO[:1], AUDIO[2:6], AUDIO[7:],
@@ -92,25 +92,25 @@ SUPPORT = DEVICE_IO + TAIL[8:] + END
 # Keep separate proofs for contiguous data sections and for objects that
 # still need individual data origins.
 FRONT = ("intersection", "aim")
-SPRITES = ("screen_size", "path", "sprite", "emit", "terrain", "texture_scroll",
-           "status_draw", "actor_update", "actor_list", "actor_events",
-           "actor_effect", "actor_visibility", "bike")
-RENDER = ("train_troop", "troop_motion", "walker", "frame_time", "render_frame", "yield_buffers",
-          "os/file_io", "main/800BE510")
-STARTUP = ("input_flags", "motion", "lookup", "main_init", "resource_load")
-RACE = ("racer_math", "racer_path", "racer_shot", "racer_contact")
-SCENERY = ("scenery", "parts", "hazards", "level_switches")
+SPRITES = ("screen_size", "path", "sprite", "stars", "terrain", "texture_scroll",
+           "status_draw", "actor_update", "actor_list", "clip_actor",
+           "asteroid", "asteroid_field", "bike")
+RENDER = ("train_trooper", "trooper", "atat", "frame_time", "render_frame", "yield_buffers",
+          "os/file_io", "math/sqrt")
+STARTUP = ("input_flags", "motion", "area", "main_init", "resource_load")
+RACE = ("shot", "shot_update", "shot_draw", "block")
+SCENERY = ("box", "atst", "ship_turret", "prop")
 PLAY = (
-    "level_events", "scene_effect", "particles", "particle_update", "particle_anim", "human_update",
-    "info_actor", "missile", "patrol", "platform", "probe_actor", "gun_actor", "vehicle_system",
-    "ship_system", "target_actor", "texture_update",
+    "dolly", "door_droid", "particles", "shield", "turret", "human",
+    "mover", "missile", "patrol", "platform", "probe_actor", "gun_actor", "speeder",
+    "ship", "target", "texture_anim",
 )
 # Retain smaller single links even where a longer run needs two placements.
 CONTIGUOUS = (
-    LOADER, FRONT, ("sound_driver",), ("overlay",), ("camera", "bitmap_text", "actions", "action_update"),
-    ("glyph", "geometry", "node_state", "node_update", "actor_init", "scheduler", "pause_state"),
+    LOADER, FRONT, ("sound_driver",), ("overlay",), ("camera", "bitmap_text", "area_floor", "area_collision"),
+    ("glyph", "geometry", "level_state", "shadow", "actor_init", "scheduler", "pause_state"),
     STARTUP[:2], STARTUP[-1:], SPRITES[:3], SPRITES[4:-1],
-    ("bike", "racer_move") + RACE, ("menu", "menu_picture", "navigation"),
+    ("bike", "bike_gang") + RACE, ("menu", "menu_picture", "boss"),
     SCENERY, PLAY, ("chaser", "train", "train_gun"),
     RENDER[:3], RENDER[3:] + KERNEL, AUDIO[1:6], AUDIO[6:] + MASK,
     # The NaN has no text. Its section fits between print and fx_bus
@@ -119,30 +119,30 @@ CONTIGUOUS = (
 )
 PAIRS = tuple(group for group in CONTIGUOUS if group != LOADER)
 ORDERED = (
-    ("overlay", "camera", "bitmap_text", "actions", "action_update", "glyph"),
+    ("overlay", "camera", "bitmap_text", "area_floor", "area_collision", "glyph"),
     STARTUP, RENDER + LIBRARY, SUPPORT,
 )
-# The mapped data of emit.c start inside a 16-byte block. All its
+# The mapped data of stars.c start inside a 16-byte block. All its
 # aligned output bytes match when placed there, but it cannot start
 # a native IDO data section at that address.
-PROJECTED = (SPRITES + ("racer_move",) + RACE,)
+PROJECTED = (SPRITES + ("bike_gang",) + RACE,)
 MERGED = CONTIGUOUS + ORDERED + PROJECTED
 # Compile only the storage from the two C models that share data
 # with assembly. Their sections fit the larger text run.
 LIBRARY_TEXT = list(LIBRARY)
 LIBRARY_TEXT.insert(LIBRARY_TEXT.index("os/asm/exception"), "os/exception")
-LIBRARY_TEXT.insert(LIBRARY_TEXT.index("audio/aux_mixer"), "os/processor")
+LIBRARY_TEXT.insert(LIBRARY_TEXT.index("audio/aux_bus"), "os/processor")
 # These runs also cross data gaps where some of IDO's trailing
 # alignment would cover unrelated bytes in PAL. Preserve all shorter
 # full-section comparisons above and count text coverage separately.
 TEXT = (
-    FRONT + ("sound_task", "sound_driver", "sound_select", "sound_request", "overlay_state",
-             "overlay", "camera", "bitmap_text", "actions", "action_update",
-             "glyph", "geometry", "node_state", "node_update", "actor_init", "scheduler",
-             "pause_state", "savegame")
-    + STARTUP + ("pak_labels",) + SPRITES[:-1] + ("racer_state", "bike", "racer_move") + RACE
-    + ("menu_options", "menu_state", "menu", "menu_picture", "navigation") + SCENERY + ("sequence",) + PLAY
-    + ("tie_axis", "tie_flight", "chaser", "train", "train_gun", "rail_hud", "rail_player")
+    FRONT + ("sound_task", "sound_driver", "music", "sound_play", "overlay_state",
+             "overlay", "camera", "bitmap_text", "area_floor", "area_collision",
+             "glyph", "geometry", "level_state", "shadow", "actor_init", "scheduler",
+             "pause_state", "save_and_input")
+    + STARTUP + ("pak_screen",) + SPRITES[:-1] + ("bike_state", "bike", "bike_gang") + RACE
+    + ("menu_tables", "menu_state", "menu", "menu_picture", "boss") + SCENERY + ("sequence",) + PLAY
+    + ("tie_muzzle", "tie_flight", "chaser", "train", "train_gun", "rail_hud", "rail_player")
     + RENDER[:3] + ("control_layouts",) + RENDER[3:] + tuple(LIBRARY_TEXT),
 )
 
@@ -349,7 +349,7 @@ def exercise(check, index, tool, symbols, sections, memory, overrides, asm_units
             else:
                 raise ValueError("missed interchanged inline helpers")
 
-        if controls and "audio/frame" in group:
+        if controls and "audio/synth" in group:
             place(objects, imports, bases, swapped_helpers)
         elif controls and group == ("sound_driver",):
             # The smallest pair, with exported names in all three data sections.
@@ -368,7 +368,7 @@ def exercise(check, index, tool, symbols, sections, memory, overrides, asm_units
         if controls:
             faults = []
             if "audio/filters" in group:
-                key = "func_800CCEA0"
+                key = index["func_800CCEA0"].symbol
                 faults.append((objects, {**imports, key: imports[key] + 4}, bases))
             if group[:1] == NAN:
                 faults.append((objects, imports, {**bases, ".rodata": bases[".rodata"] + 16}))
@@ -376,7 +376,7 @@ def exercise(check, index, tool, symbols, sections, memory, overrides, asm_units
                 faults.append((objects, imports, {**bases, ".data": bases[".data"] + 16}))
             if group == INTERRUPTS:
                 faults.append(([*objects[:2], objects[3], objects[2], *objects[4:]], imports, bases))
-            if group[0] in ("audio/aux_bus", "chaser", "intersection"):
+            if group[0] in ("audio/attach_effect", "chaser", "intersection"):
                 faults.append(([objects[1], objects[0], *objects[2:]], imports, bases))
             if ".bss" in bases:
                 faults.append((objects, imports, {**bases, ".bss": bases[".bss"] + 16}))
@@ -456,8 +456,8 @@ def exercise(check, index, tool, symbols, sections, memory, overrides, asm_units
             # Exercise code and a mapped byte right next to an
             # unassigned data tail, without altering the map.
             probes = [start, end - 1]
-            for key in ("sound_select", "overlay_state", "pause_state", "savegame", "control_layouts",
-                        "racer_state", "menu_state", "sequence", "tie_axis", "rail_player"):
+            for key in ("music", "overlay_state", "pause_state", "save_and_input", "control_layouts",
+                        "bike_state", "menu_state", "sequence", "tie_muzzle", "rail_player"):
                 if key in group:
                     addr, length = sections[_path(key), ".data"]
                     probes.append(addr + length - 1)
@@ -494,32 +494,32 @@ def exercise(check, index, tool, symbols, sections, memory, overrides, asm_units
             continue
         # Perturb one block from each formerly separate run. Keep the
         # tests of data ordering when joining runs with assembly between.
-        probes = ("boot_main", "aim", "sound_driver", "overlay", "action_update", "glyph", "motion", "lookup",
+        probes = ("boot_main", "aim", "sound_driver", "overlay", "area_collision", "glyph", "motion", "area",
                   "resource_load", "screen_size", "terrain",
-                  "status_draw", "actor_list", "scenery", "parts",
-                  "actor_effect", "bike", "racer_math", "hazards", "level_events", "particles", "human_update", "probe_actor",
-                  "vehicle_system", "ship_system", "target_actor", "train", "train_gun", "train_troop", "frame_time", "render_frame",
-                  "os/ai_buffer", "os/pi", "os/vi_control", "audio/effects", "libc/print", "libc/print_int",
-                  "os/debug_io", "os/debug_send", "pause_state", "audio/fx_init")
+                  "status_draw", "actor_list", "box", "atst",
+                  "asteroid", "bike", "shot", "ship_turret", "dolly", "particles", "human", "probe_actor",
+                  "speeder", "ship", "target", "train", "train_gun", "train_trooper", "frame_time", "render_frame",
+                  "os/ai_buffer", "os/pi_manager", "os/vi_control", "audio/envelope_mixer", "libc/print",
+                  "libc/print_int", "os/debug_io", "os/debug_send", "pause_state", "audio/fx_init")
         faults = [(name, ".data") for name in probes]
         faults.extend((("os/asm/exception", ".rodata"), ("sprite", ".rodata"), ("sprite", ".bss"),
                        ("os/pak_status", ".bss"), ("os/debug_io", ".bss"), ("math/nan", ".rodata"),
-                       ("bike", ".rodata"), ("bike", ".bss"), ("racer_move", ".rodata"),
+                       ("bike", ".rodata"), ("bike", ".bss"), ("bike_gang", ".rodata"),
                        ("main_init", ".bss"), ("main_init", ".rodata"),
                        ("resource_load", ".bss"), ("resource_load", ".rodata"), ("screen_size", ".bss"),
                        ("menu", ".data"), ("menu", ".rodata"), ("menu", ".bss"),
-                       ("navigation", ".data"), ("navigation", ".rodata"), ("navigation", ".bss"),
+                       ("boss", ".data"), ("boss", ".rodata"), ("boss", ".bss"),
                        ("sound_driver", ".bss"), ("glyph", ".bss"), ("actor_init", ".bss"),
-                       ("scenery", ".rodata"), ("parts", ".rodata"),
-                       ("level_switches", ".rodata"), ("level_events", ".rodata"), ("scene_effect", ".rodata"),
-                       ("particles", ".rodata"), ("particles", ".bss"), ("particle_anim", ".rodata"),
-                       ("human_update", ".strings"), ("human_update", ".rodata"), ("human_update", ".bss"),
-                       ("info_actor", ".rodata"), ("missile", ".data"), ("missile", ".rodata"),
-                       ("vehicle_system", ".bss"), ("vehicle_system", ".rodata"), ("train_gun", ".rodata"),
-                       ("ship_system", ".strings"), ("ship_system", ".rodata"), ("ship_system", ".bss"),
-                       ("node_update", ".rodata"), ("racer_contact", ".rodata"),
-                       ("troop_motion", ".data"), ("troop_motion", ".strings"), ("troop_motion", ".rodata"),
-                       ("troop_motion", ".bss"), ("walker", ".data"), ("walker", ".rodata"),
+                       ("box", ".rodata"), ("atst", ".rodata"),
+                       ("prop", ".rodata"), ("dolly", ".rodata"), ("door_droid", ".rodata"),
+                       ("particles", ".rodata"), ("particles", ".bss"), ("turret", ".rodata"),
+                       ("human", ".strings"), ("human", ".rodata"), ("human", ".bss"),
+                       ("mover", ".rodata"), ("missile", ".data"), ("missile", ".rodata"),
+                       ("speeder", ".bss"), ("speeder", ".rodata"), ("train_gun", ".rodata"),
+                       ("ship", ".strings"), ("ship", ".rodata"), ("ship", ".bss"),
+                       ("shadow", ".rodata"), ("block", ".rodata"),
+                       ("trooper", ".data"), ("trooper", ".strings"), ("trooper", ".rodata"),
+                       ("trooper", ".bss"), ("atat", ".data"), ("atat", ".rodata"),
                        ("frame_time", ".rodata"), ("frame_time", ".bss"),
                        ("render_frame", ".rodata"), ("render_frame", ".bss"), ("yield_buffers", ".bss")))
         for name, section in faults:

@@ -1,276 +1,286 @@
+#include "camera.h"
+#include "frame_time.h"
+#include "human.h"
 #include "input.h"
+#include "level.h"
+#include "menu.h"
 #include "overlay.h"
+#include "render.h"
 #include "screen.h"
+#include "sequence.h"
+#include "sprite_draw.h"
+#include "libc/print.h"
 
-/* guess: one overlay unit. Both strings precede the numeric constants.
- * The tile refers to the 16 by 1 RGBA16 image, which remains external. */
-extern unsigned short D_800D1300[];
+/*
+ * What lies flat over the picture: entries with a picture or a text, messages, bars and the fade.
+ *
+ * guess: one overlay unit. Both strings precede the numeric constants. The tile refers to the 16 by 1 RGBA16 image,
+ * which remains external.
+ */
+
+extern unsigned short gOverlayWhitePixels[];
 
 /* Both sprites use the same tile. */
-Tile D_800D1320[1] = {
-    { 16, 1, D_800D1300 }
+Tile gOverlayWhiteTiles[1] = {
+    { 16, 1, gOverlayWhitePixels }
 };
 
-/* guess: full-screen fade. */
-Sprite D_800D1328 = {
+/* Full-screen tinted/fade rectangle drawn over the scene. */
+Sprite gOverlayCoverSprite = {
     0, 0, 16, 1, 1.0f, 1.0f, SPRITE_SWAPPED | SPRITE_BLEND,
-    255, 255, 255, 255, 0, 1, 1, G_IM_FMT_RGBA, G_IM_SIZ_16b, D_800D1320
+    255, 255, 255, 255, 0, 1, 1, G_IM_FMT_RGBA, G_IM_SIZ_16b, gOverlayWhiteTiles
 };
 
-/* guess: black letterbox bars. */
-Sprite D_800D1350 = {
+/* Black letterbox bars drawn at the top and bottom of cutscenes. */
+Sprite gOverlayBarSprite = {
     0, 0, 16, 1, 1.0f, 1.0f, SPRITE_SWAPPED | SPRITE_BLEND,
-    0, 0, 0, 255, 0, 1, 1, G_IM_FMT_RGBA, G_IM_SIZ_16b, D_800D1320
+    0, 0, 0, 255, 0, 1, 1, G_IM_FMT_RGBA, G_IM_SIZ_16b, gOverlayWhiteTiles
 };
 
-Point D_801126D0[80];
-Color D_80112810[80];
-unsigned char D_80112950[80];
+Point gOverlayPositions[OVERLAY_COUNT]; /* screen positions of overlay entries; OFF_SCREEN hides an entry */
+Color gOverlayColors[OVERLAY_COUNT];    /* RGBA tint colors of overlay entries */
+unsigned char gOverlayFlags[OVERLAY_COUNT]; /* ENTRY_FLIP_X, ENTRY_FLIP_Y, ENTRY_ADDS_AREA */
 
-extern float D_800D1234;
-extern short D_800D1390;
-extern int D_800DDE20;
-extern float D_800DDE38;
-extern float D_800DDE3C;
-extern short D_800DDE40;
-extern short D_800DDE4C;
-extern short D_800DDE50;
-extern short D_800DDE54;
-extern unsigned char D_800DE124;
-extern float D_800DE134;
-extern int D_800DE154;
-extern short D_800DFA60;
-extern char *D_800DFA7C;
-extern float D_800E2320;
-extern float D_800E2324;
-extern float D_800E2328;
-extern double D_80190068;
-
-extern int func_800B9750(void);
-extern int func_800BFFF0(char *dst, const char *fmt, ...);
-
-void func_80007750(short a, short b, short c, short d, short e, short f, short g, short h)
+/* Queues a colored border rectangle to be drawn with glyph edges. */
+void overlayAddBox(short left, short top, short right, short bottom,
+                   short red, short green, short blue, short alpha)
 {
-    func_800210EC(a, b, c, d, e, f, g, h);
+    statusQueueBox(left, top, right, bottom, red, green, blue, alpha);
 }
 
-void func_800077BC(int x, int y)
+/* Sets the place of the portrait. The text of the message starts to the right of it. */
+void overlaySetMessagePosition(int x, int y)
 {
-    D_800D12D4.x = x;
-    D_800D12D4.y = y;
+    gOverlayMessagePosition.x = x;
+    gOverlayMessagePosition.y = y;
 }
 
-void func_800077D0(void)
+/* Hides any active message icon and text and resets the overlay message state. */
+void overlayResetMessage(void)
 {
-    if (D_800D12C0 >= 0) {
-        func_800093DC(D_800D12C0, -1000, 0);
+    if (gOverlayMessageIcon >= 0) {
+        overlaySetPosition(gOverlayMessageIcon, OFF_SCREEN, 0);
     }
-    if (D_800D12C8 >= 0) {
-        func_800093DC(D_800D12C8, -1000, 0);
+    if (gOverlayMessageText >= 0) {
+        overlaySetPosition(gOverlayMessageText, OFF_SCREEN, 0);
     }
-    D_800D12C8 = -1;
-    D_800D12C0 = -1;
-    D_800D12C4 = 0;
-    D_800D12CC = 0;
-    D_800D12D0 = 0.0f;
-    func_800077BC(45, 75);
+    gOverlayMessageText = ENTRY_NONE;
+    gOverlayMessageIcon = ENTRY_NONE;
+    gOverlayMessageFlags = 0;
+    gOverlayMessageTime = 0;
+    gOverlayMessageDelay = 0.0f;
+    overlaySetMessagePosition(45, 75);
 }
 
-void func_80007870(int a0, int a1, float a2, int a3, const char *text)
+/* Shows a timed message (and optional portrait icon), pausing on ~h hint strings. */
+void overlayShowMessage(int icon, int entry, float seconds, int flags, const char *text)
 {
-    if (D_800DE134 > 0.0) {
+    if (gDemoTime > 0.0) {
         return;
     }
-    if (D_800D12C0 >= 0) {
-        func_800093DC(D_800D12C0, -1000, 0);
+    if (gOverlayMessageIcon >= 0) {
+        overlaySetPosition(gOverlayMessageIcon, OFF_SCREEN, 0);
     }
-    if (D_800D12C8 >= 0) {
-        func_800093DC(D_800D12C8, -1000, 0);
+    if (gOverlayMessageText >= 0) {
+        overlaySetPosition(gOverlayMessageText, OFF_SCREEN, 0);
     }
-    D_800D12C0 = a0;
-    D_800D12C8 = a1;
-    D_800D12C4 = a3;
-    D_800D12CC = a2;
-    D_800D12D0 = 1.0f;
+    gOverlayMessageIcon = icon;
+    gOverlayMessageText = entry;
+    gOverlayMessageFlags = flags;
+    gOverlayMessageTime = seconds;
+    gOverlayMessageDelay = 1.0f;
     if (text != 0 && text[0] == '~' && text[1] == 'h') {
-        D_800DDE40 = 1;
-        D_800DDE3C = 1000000.0f;
+        gOverlayKind = OVERLAY_HINT;
+        gOverlayTime = 1000000.0f;
     }
     if (text != 0) {
-        func_80009528(a1, text);
+        overlaySetText(entry, text);
     } else {
-        func_80009528(a1, "");
+        overlaySetText(entry, "");
     }
 }
 
-int func_800079A0(const unsigned char *text, int flag)
+/*
+ * Counts the pages of a text ("~b" begins a new one) and lets the first one wait for a button.
+ * The pages are only counted: textDraw knows no "~b", still draws the whole text and shows the b.
+ * With onlyMultiPage a text of one page is left alone. One of several begins at page 1, and 1 is returned.
+ */
+int overlayStartPages(const unsigned char *text, int onlyMultiPage)
 {
     const unsigned char *p;
 
-    D_800D12F4 = 1;
+    gOverlayPageCount = 1;
     for (p = text; *p != 0; p++) {
         if (*p == '~' && p[1] == 'b') {
-            D_800D12F4++;
+            gOverlayPageCount++;
         }
     }
-    if (flag != 0) {
-        if (D_800D12F4 >= 2) {
-            D_800D3E40 = 1;
-            D_800DDE40 = 10;
-            D_800DDE3C = 12.0f;
+    if (onlyMultiPage != 0) {
+        if (gOverlayPageCount >= 2) {
+            gOverlayPage = 1;
+            gOverlayKind = OVERLAY_PAGES;
+            gOverlayTime = 12.0f;
             return 1;
         }
         return 0;
     }
-    D_800D3E40 = 0;
-    D_800DDE40 = 10;
-    D_800DDE3C = 12.0f;
+    gOverlayPage = 0;
+    gOverlayKind = OVERLAY_PAGES;
+    gOverlayTime = 12.0f;
     return 0;
 }
 
-void func_80007A6C(int a0, int a1)
+/* Updates overlay timers, page or hint input, and the active message display. */
+void overlayUpdate(int static1, int static2)
 {
-    float cR;
-    float cG;
+    float iconRed;
+    float iconGreen;
     int x;
     int y;
-    int r1;
-    int g1;
-    int b1;
-    int a1val;
+    int iconBaseR;
+    int iconBaseG;
+    int iconBaseB;
+    int iconBaseA;
     int icon;
-    int r2;
-    int g2;
-    int b2;
-    int a2val;
+    int textBaseR;
+    int textBaseG;
+    int textBaseB;
+    int textBaseA;
     int alpha;
-    float cB;
-    float cA;
-    float f0;
-    float f1;
-    float f2;
-    float f3;
-    float fA1;
-    unsigned char cr;
-    unsigned char cg;
-    unsigned char cb;
+    float iconBlue;
+    float iconAlpha;
+    float iconColorScale;
+    float iconAlphaScale;
+    float textColorScale;
+    float textAlphaScale;
+    float scanlineAlpha;
+    unsigned char staticRed;
+    unsigned char staticGreen;
+    unsigned char staticBlue;
 
-    D_800DFA60 = D_800DDE40;
-    if (D_800D5BAC != 0 && D_800DDE3C > 5.0) {
-        D_800DDE3C = 5.0f;
+    /* Remember which overlay handled the input before a hint or page closes. */
+    gSequenceOverlayKind = gOverlayKind;
+    if (gNoController != 0 && gOverlayTime > 5.0) {
+        gOverlayTime = 5.0f;
     }
-    if (D_800DDE40 != 0) {
-        D_800DDE3C -= D_80190068;
+    if (gOverlayKind != OVERLAY_NONE) {
+        gOverlayTime -= gFrameSeconds;
     }
-    if (D_800DDE40 == 1) {
-        if (D_80114668[0].button[PAD_START] != 0 || D_800DDE3C <= 0.0) {
-            D_800DDE40 = 2;
+    if (gOverlayKind == OVERLAY_HINT) {
+        if (KEY(PAD_START) != 0 || gOverlayTime <= 0.0) {
+            gOverlayKind = OVERLAY_HINT_ENDS;
         }
-    } else if (D_800DDE40 == 2) {
-        if (D_80114668[0].button[PAD_START] == 0) {
-            D_800DDE40 = 0;
-            D_800D12CC = 0.0f;
-            D_800D12D0 = 0;
-            D_800E2320 = 0.0f;
-            D_800E2324 = 0.0f;
-            D_800E2328 = 0.0f;
+    } else if (gOverlayKind == OVERLAY_HINT_ENDS) {
+        if (KEY(PAD_START) == 0) {
+            gOverlayKind = OVERLAY_NONE;
+            gOverlayMessageTime = 0.0f;
+            gOverlayMessageDelay = 0;
+            gHumanDeathTime = 0.0f;
+            gHumanIdleTime = 0.0f;
+            gHumanLookAroundTime = 0.0f;
         }
-    } else if (D_800DDE40 == 10) {
-        if (D_80114668[0].button[PAD_A] != 0 || D_80114668[0].button[PAD_B] != 0 || D_80114668[0].button[PAD_START] != 0) {
-            if (D_800D12F0 == 0) {
-                D_800D12F0 = 1;
-                D_800DDE3C = 0;
+    } else if (gOverlayKind == OVERLAY_PAGES) {
+        /* A fresh button press or an expired timer advances one page. The last page releases the game. */
+        if (KEY(PAD_A) != 0 || KEY(PAD_B) != 0 || KEY(PAD_START) != 0) {
+            if (gOverlayPageButtonHeld == 0) {
+                gOverlayPageButtonHeld = 1;
+                gOverlayTime = 0;
             }
         } else {
-            D_800D12F0 = 0;
+            gOverlayPageButtonHeld = 0;
         }
-        if (D_800DDE3C <= 0.0) {
-            D_800D3E40++;
-            if (D_800D3E40 >= D_800D12F4) {
-                D_800D3E40 = 0;
-                D_800DDE40 = 0;
+        if (gOverlayTime <= 0.0) {
+            gOverlayPage++;
+            if (gOverlayPage >= gOverlayPageCount) {
+                gOverlayPage = 0;
+                gOverlayKind = OVERLAY_NONE;
             } else {
-                D_800DDE3C = 12.0f;
+                gOverlayTime = 12.0f;
             }
         }
     }
 
-    if (D_800D12D0 > 0.0) {
-        D_800D12D0 -= D_80190068;
+    if (gOverlayMessageDelay > 0.0) {
+        gOverlayMessageDelay -= gFrameSeconds;
     }
 
-    if (D_800D12CC > 0.0) {
-        if (D_800DDE40 == 0) {
-            D_800D12CC -= D_80190068;
+    /* Pause message time during a blocking overlay, but keep the portrait and text flickering independently. */
+    if (gOverlayMessageTime > 0.0) {
+        if (gOverlayKind == OVERLAY_NONE) {
+            gOverlayMessageTime -= gFrameSeconds;
         }
-        if (D_800D12C4 & 1) {
-            f0 = (func_800B9750() / 2147483648.0f) * 0.6 + 0.4;
-            f1 = (func_800B9750() / 2147483648.0f) * 0.25 + 0.6;
+        if (gOverlayMessageFlags & OVERLAY_ICON_FLICKERS) {
+            iconColorScale = (randomNumber() / 2147483648.0f) * 0.6 + 0.4;
+            iconAlphaScale = (randomNumber() / 2147483648.0f) * 0.25 + 0.6;
         } else {
-            f1 = 1.0f;
-            f0 = 1.0f;
+            iconAlphaScale = 1.0f;
+            iconColorScale = 1.0f;
         }
-        if (D_800D12C4 & 2) {
-            f2 = (func_800B9750() / 2147483648.0f) * 0.4 + 0.6;
-            f3 = (func_800B9750() / 2147483648.0f) * 0.25 + 0.6;
+        if (gOverlayMessageFlags & OVERLAY_TEXT_FLICKERS) {
+            textColorScale = (randomNumber() / 2147483648.0f) * 0.4 + 0.6;
+            textAlphaScale = (randomNumber() / 2147483648.0f) * 0.25 + 0.6;
         } else {
-            f2 = 1.0f;
-            f3 = 1.0f;
+            textColorScale = 1.0f;
+            textAlphaScale = 1.0f;
         }
-        if (D_800D12C4 & 8) {
-            r1 = 0; g1 = 255; b1 = 0; a1val = 255;
-            r2 = 128; g2 = 255; b2 = 128; a2val = 255;
+        if (gOverlayMessageFlags & OVERLAY_GREEN) {
+            iconBaseR = 0; iconBaseG = 255; iconBaseB = 0; iconBaseA = 255;
+            textBaseR = 128; textBaseG = 255; textBaseB = 128; textBaseA = 255;
         } else {
-            r1 = 255; g1 = 255; b1 = 255; a1val = 255;
-            r2 = 255; g2 = 255; b2 = 255; a2val = 255;
+            iconBaseR = 255; iconBaseG = 255; iconBaseB = 255; iconBaseA = 255;
+            textBaseR = 255; textBaseG = 255; textBaseB = 255; textBaseA = 255;
         }
 
-        x = D_800D12D4.x;
-        y = D_800D12D4.y;
-        icon = D_800D12C0;
+        /* Place the portrait and jitter the two static images around its origin. */
+        x = gOverlayMessagePosition.x;
+        y = gOverlayMessagePosition.y;
+        icon = gOverlayMessageIcon;
         if (icon >= 0) {
-            func_800093DC(icon, x, y);
-            cR = r1 * f0;
-            cG = g1 * f0;
-            cB = b1 * f0;
-            cA = a1val * f1;
-            func_8000948C(D_800D12C0, cR, cG, cB, cA);
+            overlaySetPosition(icon, x, y);
+            iconRed = iconBaseR * iconColorScale;
+            iconGreen = iconBaseG * iconColorScale;
+            iconBlue = iconBaseB * iconColorScale;
+            iconAlpha = iconBaseA * iconAlphaScale;
+            overlaySetColor(gOverlayMessageIcon, iconRed, iconGreen, iconBlue, iconAlpha);
         }
-        if (D_800D12C4 & 4) {
-            cr = r1 * f0;
-            cb = b1 * f0;
-            cg = g1 * f0;
-            func_800093DC(a0, (func_800B9750() & 1) + x, (func_800B9750() & 1) + y);
+        if (gOverlayMessageFlags & OVERLAY_STATIC) {
+            staticRed = iconBaseR * iconColorScale;
+            staticBlue = iconBaseB * iconColorScale;
+            staticGreen = iconBaseG * iconColorScale;
+            overlaySetPosition(static1, (randomNumber() & 1) + x, (randomNumber() & 1) + y);
             alpha = 64;
-            if (func_800B9750() / 2147483648.0f < 0.05) {
+            if (randomNumber() / 2147483648.0f < 0.05) {
                 alpha = 255;
             }
-            func_8000948C(a0, cr, cg, cb, alpha * f1);
-            func_800093DC(a1, (func_800B9750() & 1) + x, (func_800B9750() & 0x1F) + y);
-            fA1 = 128.0f * f1;
-            func_8000948C(a1, cr, cg, cb, fA1);
+            overlaySetColor(static1, staticRed, staticGreen, staticBlue, alpha * iconAlphaScale);
+            overlaySetPosition(static2, (randomNumber() & 1) + x, (randomNumber() & 0x1F) + y);
+            scanlineAlpha = 128.0f * iconAlphaScale;
+            overlaySetColor(static2, staticRed, staticGreen, staticBlue, scanlineAlpha);
         }
-        if (D_800D12C0 < 0) {
+        /* Leave space for the portrait only when one is present. */
+        if (gOverlayMessageIcon < 0) {
             x += 20;
         } else {
             x += 50;
         }
-        func_800093DC(D_800D12C8, x, y);
-        func_8000948C(D_800D12C8, r2 * f2, g2 * f2, b2 * f2, a2val * f3);
+        overlaySetPosition(gOverlayMessageText, x, y);
+        overlaySetColor(gOverlayMessageText, textBaseR * textColorScale, textBaseG * textColorScale,
+                        textBaseB * textColorScale, textBaseA * textAlphaScale);
     } else {
-        if (D_800D12C0 >= 0) {
-            func_800093DC(D_800D12C0, -1000, 0);
+        if (gOverlayMessageIcon >= 0) {
+            overlaySetPosition(gOverlayMessageIcon, OFF_SCREEN, 0);
         }
-        D_800D12C0 = -1;
-        func_800093DC(D_800D12C8, -1000, 0);
-        func_800093DC(a0, -1000, 0);
-        func_800093DC(a1, -1000, 0);
+        gOverlayMessageIcon = ENTRY_NONE;
+        overlaySetPosition(gOverlayMessageText, OFF_SCREEN, 0);
+        overlaySetPosition(static1, OFF_SCREEN, 0);
+        overlaySetPosition(static2, OFF_SCREEN, 0);
     }
 }
 
-#define OVERLAY_BLEND (BLEND_WITH_MEMORY | BLEND_WITH_MEMORY_FIRST | FORCE_BL | CVG_DST_SAVE | IM_RD)
+#define OVERLAY_BLEND (BLEND_WITH_MEMORY | BLEND_WITH_MEMORY_SECOND | FORCE_BL | CVG_DST_SAVE | IM_RD)
 
-void func_800088A0(Gfx **glistp, int pass)
+/* Draws the entries that belong to this pass. The black cover and the page prompt come in both passes. */
+void overlayDraw(Gfx **gfx, int pass)
 {
     int i;
     int xPos;
@@ -282,250 +292,244 @@ void func_800088A0(Gfx **glistp, int pass)
     float fade;
     char buf[256];
 
-    func_8001E44C(glistp);
-    func_8000D8C4(1);
-    scaleX = D_800D5BD4[D_800D5BD0].width / 320.0;
-    scaleY = D_800D5BD4[D_800D5BD0].height / 240.0;
-    func_8001CF20(0, D_800D5BD4[D_800D5BD0].width - 1, 0, D_800D5BD4[D_800D5BD0].height - 1);
+    spriteModeBegin(gfx);
+    textSetDefaultFont(FONT_TEXT);
+    scaleX = gScreenModes[gScreenMode].width / 320.0;
+    scaleY = gScreenModes[gScreenMode].height / 240.0;
+    spriteSetClip(0, gScreenModes[gScreenMode].width - 1, 0, gScreenModes[gScreenMode].height - 1);
 
-    if (D_800D5BD4[D_800D5BD0].dither != 0 && D_800D1390 == 0) {
-        SET_OTHER_MODE(*glistp, COLOR_DITHER, DITHER_NOISE);
+    if (gScreenModes[gScreenMode].dither != 0 && gOrbitCameraOn == 0) {
+        SET_OTHER_MODE(*gfx, COLOR_DITHER, DITHER_NOISE);
     } else {
-        SET_OTHER_MODE(*glistp, COLOR_DITHER, DITHER_NONE);
+        SET_OTHER_MODE(*gfx, COLOR_DITHER, DITHER_NONE);
     }
 
-    for (i = 0; i < 80; i++) {
-        if (D_801126D0[i].x != -1000 &&
-            (pass != 0 || D_8013E508 == 0 || D_8013E508[i] == 0) &&
-            D_8013E504[i] != 0) {
-            sprite = D_8013E504[i];
-            if ((pass != 0 && (sprite->flags & 0x1000)) ||
-                (pass == 0 && (sprite->flags & 0x800))) {
-                if (D_80112810[i].red != 255 || D_80112810[i].green != 255 ||
-                    D_80112810[i].blue != 255 || D_80112810[i].alpha != 255) {
+    /* Draw sprites assigned to this pass (background before the 3D scene, foreground after). */
+    for (i = 0; i < OVERLAY_COUNT; i++) {
+        if (gOverlayPositions[i].x != OFF_SCREEN &&
+            (pass != OVERLAY_PASS_FOREGROUND || gLevelTexts == 0 || gLevelTexts[i] == 0) &&
+            gLevelSprites[i] != 0) {
+            sprite = gLevelSprites[i];
+            if ((pass != OVERLAY_PASS_FOREGROUND && (sprite->flags & SPRITE_BACKGROUND)) ||
+                (pass == OVERLAY_PASS_FOREGROUND && (sprite->flags & SPRITE_FOREGROUND))) {
+                if (gOverlayColors[i].red != 255 || gOverlayColors[i].green != 255 ||
+                    gOverlayColors[i].blue != 255 || gOverlayColors[i].alpha != 255) {
                     sprite->flags &= ~SPRITE_COPY;
                 }
-                if (D_80112810[i].alpha != 255) {
+                if (gOverlayColors[i].alpha != 255) {
                     sprite->flags |= SPRITE_BLEND;
                 }
-                if (D_80112950[i] & 2) {
+                if (gOverlayFlags[i] & ENTRY_FLIP_X) {
                     sprite->flags |= SPRITE_FLIP_X;
                 } else {
                     sprite->flags &= ~SPRITE_FLIP_X;
                 }
-                if (D_80112950[i] & 4) {
+                if (gOverlayFlags[i] & ENTRY_FLIP_Y) {
                     sprite->flags |= SPRITE_FLIP_Y;
                 } else {
                     sprite->flags &= ~SPRITE_FLIP_Y;
                 }
                 sprite->flags |= SPRITE_ALPHA_TEST;
-                func_8001CFA0(sprite, D_80112810[i].red, D_80112810[i].green,
-                              D_80112810[i].blue, D_80112810[i].alpha);
-                xPos = D_801126D0[i].x * scaleX;
-                yPos = D_801126D0[i].y * scaleY;
-                func_8001CF44(sprite, xPos, yPos);
-                func_8001E628(sprite, glistp);
-                if (D_80112950[i] & 8) {
-                    func_800BD740(sprite->x, sprite->y, sprite->x + sprite->width,
-                                  sprite->y + sprite->height);
+                spriteSetColor(sprite, gOverlayColors[i].red, gOverlayColors[i].green,
+                               gOverlayColors[i].blue, gOverlayColors[i].alpha);
+                xPos = gOverlayPositions[i].x * scaleX;
+                yPos = gOverlayPositions[i].y * scaleY;
+                spriteSetPosition(sprite, xPos, yPos);
+                spriteDraw(sprite, gfx);
+                if (gOverlayFlags[i] & ENTRY_ADDS_AREA) {
+                    renderAddScreenArea(sprite->x, sprite->y, sprite->x + sprite->width,
+                                        sprite->y + sprite->height);
                 }
             }
         }
     }
 
-    if (D_800D12E4 != 0 && pass == 0) {
-        SET_RENDER_MODE(*glistp, OVERLAY_BLEND);
-        D_800D1350.flags |= SPRITE_RESET;
-        func_8001CF44(&D_800D1350, 0, 0);
-        func_8001CF50(&D_800D1350, scaleX * 20.0, scaleY * 16.0);
-        func_8001E628(&D_800D1350, glistp);
-        func_8001CF44(&D_800D1350, 0, 155);
-        func_8001CF50(&D_800D1350, scaleX * 20.0, scaleY * 85.0);
-        func_8001E628(&D_800D1350, glistp);
+    /* Draw top and bottom black letterbox bars during cutscenes. */
+    if (gOverlayShowBars != 0 && pass == OVERLAY_PASS_FOREGROUND) {
+        SET_RENDER_MODE(*gfx, OVERLAY_BLEND);
+        gOverlayBarSprite.flags |= SPRITE_RESET;
+        spriteSetPosition(&gOverlayBarSprite, 0, 0);
+        spriteSetScale(&gOverlayBarSprite, scaleX * 20.0, scaleY * 16.0);
+        spriteDraw(&gOverlayBarSprite, gfx);
+        spriteSetPosition(&gOverlayBarSprite, 0, 155);
+        spriteSetScale(&gOverlayBarSprite, scaleX * 20.0, scaleY * 85.0);
+        spriteDraw(&gOverlayBarSprite, gfx);
     }
 
-    for (i = 0; i < 80; i++) {
-        if (D_801126D0[i].x == -1000) {
+    /* Draw active overlay text entries and cutscene subtitles. */
+    for (i = 0; i < OVERLAY_COUNT; i++) {
+        if (gOverlayPositions[i].x == OFF_SCREEN) {
             continue;
         }
-        if (pass != 0) {
+        if (pass != OVERLAY_PASS_FOREGROUND) {
             continue;
         }
-        if (D_8013E508 == 0 || D_8013E508[i] == 0) {
+        if (gLevelTexts == 0 || gLevelTexts[i] == 0) {
             continue;
         }
-        func_8000D914(D_80112810[i].red, D_80112810[i].green, D_80112810[i].blue,
-                      D_80112810[i].alpha);
-        func_8000D8F8(D_801126D0[i].x, D_801126D0[i].y);
-        func_8000E054(glistp, D_8013E508[i]);
+        textSetColor(gOverlayColors[i].red, gOverlayColors[i].green, gOverlayColors[i].blue,
+                     gOverlayColors[i].alpha);
+        textSetPosition(gOverlayPositions[i].x, gOverlayPositions[i].y);
+        textDraw(gfx, gLevelTexts[i]);
     }
 
-    if (pass == 0 && D_800DFA7C != 0) {
-        func_8000D914(180, 180, 255, 255);
-        func_8000D8F8(160, 40);
-        func_8000E054(glistp, D_800DFA7C);
+    if (pass == OVERLAY_PASS_FOREGROUND && gSequenceSubtitle != 0) {
+        textSetColor(180, 180, 255, 255);
+        textSetPosition(160, 40);
+        textDraw(gfx, gSequenceSubtitle);
     }
 
-    D_800D1234 = 1.0f;
-    if (D_800D12EC > 0 || (pass == 0 && D_800D12D8[0].x != -1000 && D_800D12D8[1].y > 0)) {
-        if (D_800D12EC > 0) {
-            D_800D12D8[0].x = D_800D12D8[0].y = D_800D12D8[1].x = 0;
-            D_800D12D8[1].y = 255;
+    /* Draw the full-screen fade cover or forced black passes and scale music volume to match.
+     * levelLeave and levelFadeIn in actor_list.c advance the level fade timed by fadeStart. */
+    gMusicFadeVolume = 1.0f;
+    if (gOverlayBlackPasses > 0 ||
+        (pass == OVERLAY_PASS_FOREGROUND && gOverlayCoverColor[0].x != OFF_SCREEN && gOverlayCoverColor[1].y > 0)) {
+        if (gOverlayBlackPasses > 0) {
+            gOverlayCoverColor[0].x = gOverlayCoverColor[0].y = gOverlayCoverColor[1].x = 0;
+            gOverlayCoverColor[1].y = 255;
         }
-        if (D_800D12E8 != 0 && D_800DDE4C == D_800D12D8[0].x &&
-            D_800DDE50 == D_800D12D8[0].y && D_800DDE54 == D_800D12D8[1].x) {
-            D_800D1234 = (255 - D_800D12D8[1].y) / 255.0;
+        if (gFadeMusic != 0 && gFadeRed == gOverlayCoverColor[0].x &&
+            gFadeGreen == gOverlayCoverColor[0].y && gFadeBlue == gOverlayCoverColor[1].x) {
+            gMusicFadeVolume = (255 - gOverlayCoverColor[1].y) / 255.0;
         }
-        if (D_800D12D8[0].x == 0 && D_800D12D8[0].y == 0 && D_800D12D8[1].x == 0 &&
-            D_800D12D8[1].y > 230 && D_800DE154 == 0 && D_800DDE38 <= 0.0f &&
-            D_800DDE20 != 7) {
-            D_800DE124 = 2;
+        if (gOverlayCoverColor[0].x == 0 && gOverlayCoverColor[0].y == 0 && gOverlayCoverColor[1].x == 0 &&
+            gOverlayCoverColor[1].y > 230 && gPauseOptionsActive == 0 && gBonusScreenTime <= 0.0f &&
+            gGameState != GAME_LEFT) {
+            gScreenBlackFrames = 2;
         }
-        func_8001CFA0(&D_800D1328, D_800D12D8[0].x, D_800D12D8[0].y, D_800D12D8[1].x,
-                      D_800D12D8[1].y);
-        func_8001CF50(&D_800D1328, scaleX * 20.0, scaleY * 240.0);
-        SET_RENDER_MODE(*glistp, OVERLAY_BLEND);
-        D_800D1328.flags |= SPRITE_RESET;
-        func_8001E628(&D_800D1328, glistp);
-        if (D_800D12EC > 0) {
-            D_800D12EC--;
-            if (D_800D12EC <= 0) {
-                D_800D12D8[0].x = -1000;
+        spriteSetColor(&gOverlayCoverSprite, gOverlayCoverColor[0].x, gOverlayCoverColor[0].y,
+                       gOverlayCoverColor[1].x, gOverlayCoverColor[1].y);
+        spriteSetScale(&gOverlayCoverSprite, scaleX * 20.0, scaleY * 240.0);
+        SET_RENDER_MODE(*gfx, OVERLAY_BLEND);
+        gOverlayCoverSprite.flags |= SPRITE_RESET;
+        spriteDraw(&gOverlayCoverSprite, gfx);
+        if (gOverlayBlackPasses > 0) {
+            gOverlayBlackPasses--;
+            if (gOverlayBlackPasses <= 0) {
+                gOverlayCoverColor[0].x = OFF_SCREEN;
             }
         }
     }
 
-    if (D_800DDE40 == 10 && D_800D5BAC == 0) {
-        fade = D_800DDE3C / 5.0;
+    /* Draw a green play triangle in the bottom-right corner while waiting to advance a page. */
+    if (gOverlayKind == OVERLAY_PAGES && gNoController == 0) {
+        fade = gOverlayTime / 5.0;
         if (fade > 1.0) {
             fade = 1.0f;
         }
         if (fade < 0.0) {
             fade = 0.0f;
         }
-        func_800BFFF0(buf, ".");
-        func_8000D914(0, (int)((func_800B9750() / 2147483648.0f) * 55.0f + 200.0f), 0,
-                      (int)(255.0f * fade));
+        formatText(buf, ".");
+        textSetColor(0, (int)((randomNumber() / 2147483648.0f) * 55.0f + 200.0f), 0,
+                     (int)(255.0f * fade));
         for (i = 0; i < 8; i++) {
-            func_8000D8F8(274, i + 210);
-            func_8000E054(glistp, buf);
+            textSetPosition(274, i + 210);
+            textDraw(gfx, buf);
             x = i + 274;
-            func_8000D8F8(x, i / 2 + 210);
-            func_8000E054(glistp, buf);
-            func_8000D8F8(x, (14 - i) / 2 + 210);
-            func_8000E054(glistp, buf);
+            textSetPosition(x, i / 2 + 210);
+            textDraw(gfx, buf);
+            textSetPosition(x, (14 - i) / 2 + 210);
+            textDraw(gfx, buf);
         }
     }
 
-    func_8001E574(glistp);
-    (*glistp)--;
-    SET_OTHER_MODE(*glistp, TEXTURE_PERSPECTIVE, 1);
+    spriteModeEnd(gfx);
+    (*gfx)--;
+    SET_OTHER_MODE(*gfx, TEXTURE_PERSPECTIVE, 1);
 }
 
-/*
- * Text and sprites that the game shows by number: position, color, flags and text of each.
- * guess: all names here. The three arrays at 0x801126D0, 0x80112810 and 0x80112950 lie 0x140 bytes
- * apart, which is room for 80 entries of four bytes.
- */
-/* guess: numbers that do not stand for an entry, but for a setting */
-#define INDEX_FIRST_POINT -101
-#define INDEX_SECOND_POINT -102
-#define INDEX_SWITCH -201
-#define SWITCH_OFF -1000
-
-/* guess: bits of D_80112950 */
-#define ENTRY_FLAG_2 2
-#define ENTRY_FLAG_4 4
-
-/* Draws a sprite. x and y count in a screen of 320 by 240. */
-void func_800091FC(Gfx **output, int index, int x, int y, int red, int green, int blue, int alpha)
+/* Draws one level sprite directly at 320x240 screen coordinates with the given tint. */
+void overlayDrawSprite(Gfx **gfx, int index, int x, int y, int red, int green, int blue, int alpha)
 {
     Sprite *sprite;
     float scaleX, scaleY;
 
-    scaleX = D_800D5BD4[D_800D5BD0].width / 320.0;
-    scaleY = D_800D5BD4[D_800D5BD0].height / 240.0;
-    if (D_8013E504[index] != 0) {
-        sprite = D_8013E504[index];
+    scaleX = gScreenModes[gScreenMode].width / 320.0;
+    scaleY = gScreenModes[gScreenMode].height / 240.0;
+    if (gLevelSprites[index] != 0) {
+        sprite = gLevelSprites[index];
         if (red != 255 || green != 255 || blue != 255 || alpha != 255) {
             sprite->flags &= ~SPRITE_COPY;
         }
         if (alpha != 255) {
             sprite->flags |= SPRITE_BLEND;
         }
-        if (D_80112950[index] & ENTRY_FLAG_2) {
+        if (gOverlayFlags[index] & ENTRY_FLIP_X) {
             sprite->flags |= SPRITE_FLIP_X;
         } else {
             sprite->flags &= ~SPRITE_FLIP_X;
         }
-        if (D_80112950[index] & ENTRY_FLAG_4) {
+        if (gOverlayFlags[index] & ENTRY_FLIP_Y) {
             sprite->flags |= SPRITE_FLIP_Y;
         } else {
             sprite->flags &= ~SPRITE_FLIP_Y;
         }
         sprite->flags |= SPRITE_ALPHA_TEST;
-        func_8001CFA0(sprite, red, green, blue, alpha);
-        func_8001CF44(sprite, x * scaleX, y * scaleY);
-        func_8001E628(sprite, output);
+        spriteSetColor(sprite, red, green, blue, alpha);
+        spriteSetPosition(sprite, x * scaleX, y * scaleY);
+        spriteDraw(sprite, gfx);
     }
 }
 
-void func_800093D0(int value)
+/* Keeps the screen black for this many passes of overlayDraw. Each frame has two. */
+void overlayHoldBlack(int passes)
 {
-    D_800D12EC = value;
+    gOverlayBlackPasses = passes;
 }
 
-void func_800093DC(short index, short x, short y)
+/* Places an overlay entry on screen, or updates COVER_RED_GREEN, COVER_BLUE_ALPHA or BLACK_BARS. */
+void overlaySetPosition(short index, short x, short y)
 {
-    if (index == INDEX_FIRST_POINT) {
-        D_800D12D8[0].x = x;
-        D_800D12D8[0].y = y;
-    } else if (index == INDEX_SECOND_POINT) {
-        D_800D12D8[1].x = x;
-        D_800D12D8[1].y = y;
-    } else if (index == INDEX_SWITCH) {
-        if (x == SWITCH_OFF) {
-            D_800D12E4 = 0;
+    if (index == COVER_RED_GREEN) {
+        gOverlayCoverColor[0].x = x;
+        gOverlayCoverColor[0].y = y;
+    } else if (index == COVER_BLUE_ALPHA) {
+        gOverlayCoverColor[1].x = x;
+        gOverlayCoverColor[1].y = y;
+    } else if (index == BLACK_BARS) {
+        if (x == OFF_SCREEN) {
+            gOverlayShowBars = 0;
         } else {
-            D_800D12E4 = 1;
+            gOverlayShowBars = 1;
         }
     } else {
         /* After reset the timer path can pass -1. Use the O32 address
          * calculation here. PAL then writes just before the array. */
-        Point *point = (Point *)((unsigned int)D_801126D0 + index * sizeof(Point));
+        Point *point = (Point *)((unsigned int)gOverlayPositions + index * sizeof(Point));
         point->x = x;
         point->y = y;
     }
 }
 
-void func_8000948C(short index, unsigned char red, unsigned char green, unsigned char blue,
-                   unsigned char alpha)
+void overlaySetColor(short index, unsigned char red, unsigned char green, unsigned char blue,
+                     unsigned char alpha)
 {
-    D_80112810[index].red = red;
-    D_80112810[index].green = green;
-    D_80112810[index].blue = blue;
-    D_80112810[index].alpha = alpha;
+    gOverlayColors[index].red = red;
+    gOverlayColors[index].green = green;
+    gOverlayColors[index].blue = blue;
+    gOverlayColors[index].alpha = alpha;
 }
 
-void func_800094CC(short index, unsigned char flags)
+void overlayAddFlags(short index, unsigned char flags)
 {
-    D_80112950[index] |= flags;
+    gOverlayFlags[index] |= flags;
 }
 
-void func_800094F8(short index, unsigned char flags)
+void overlayClearFlags(short index, unsigned char flags)
 {
-    D_80112950[index] &= ~flags;
+    gOverlayFlags[index] &= ~flags;
 }
 
 /* Copies a text into the buffer of an entry. */
-void func_80009528(short index, const char *text)
+void overlaySetText(short index, const char *text)
 {
     const char *from;
     char *to;
 
-    if (D_8013E508[index] != 0 && text != 0) {
+    if (gLevelTexts[index] != 0 && text != 0) {
         from = text;
-        to = D_8013E508[index];
+        to = gLevelTexts[index];
         while (*from != 0) {
             *to++ = *from++;
         }
@@ -533,10 +537,11 @@ void func_80009528(short index, const char *text)
     }
 }
 
-char *func_80009594(short index)
+/* Returns the text buffer of an overlay entry, or 0 for a negative index. */
+char *overlayGetText(short index)
 {
     if (index < 0) {
         return 0;
     }
-    return D_8013E508[index];
+    return gLevelTexts[index];
 }

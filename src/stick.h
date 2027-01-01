@@ -15,9 +15,4 @@ typedef struct DollyLimits {
     float yaw;
 } DollyLimits;
 
-typedef struct DistMessage {
-    int kind;                   /* 0x00, 'dist' */
-    float value[2];
-} DistMessage;
-
 #endif

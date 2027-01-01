@@ -4,7 +4,7 @@ import struct
 from linked import CallBuffers, guarded_calls
 from resources import GUARD, RAM
 
-CONSUMER = 0x8009AE38           # func_8009AE38 in src/ship_system.c
+CONSUMER = 0x8009AE38           # func_8009AE38 in src/ship.c
 DATA_CARRIER = 0x80021420       # verifies the link to the control layout table
 CODE_ROUTINES = {
     CONSUMER,

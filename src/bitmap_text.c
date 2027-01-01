@@ -1,4 +1,7 @@
-/* guess: names inferred from the character layout and the pixel-writing loop. */
+#include "bitmap_text.h"
+
+/* Text for pak_screen.c: unpacks a small font and writes its characters straight into the picture. */
+
 /* The font is a stream of bits. Every glyph has 14 rows of 13 bits and 2 bits of padding. */
 #define FONT_ROM ((unsigned int *)0xB0000B70)
 #define GLYPH_SIZE 16           /* rows and columns of an unpacked glyph */
@@ -11,8 +14,10 @@
 #define CHAR_NARROW_SPACE 1
 #define CHAR_SPACE 15
 #define CHAR_ZERO 16
+#define CHAR_A 26
 #define CHAR_UNKNOWN 0x3B
 #define CHAR_END 0x42
+#define GLYPH_RANGE_COUNT 3
 
 #define PICTURE_WIDTH 640
 #define SHADOW (PICTURE_WIDTH + 1) /* one pixel to the right and one down */
@@ -22,17 +27,18 @@ typedef struct GlyphRange {
     unsigned char count;
 } GlyphRange;
 
-GlyphRange D_800D13A0[3] = {
+/* Glyph ranges (letters, digits, symbols) in the packed cartridge font. */
+GlyphRange gBitmapGlyphRanges[GLYPH_RANGE_COUNT] = {
     { 11, 26 },
     { 1, 10 },
     { 37, 14 },
 };
 
-unsigned short *D_801130E0;     /* the unpacked font */
-unsigned short *D_801130E4;     /* where the next character goes */
+unsigned short *gBitmapFont;        /* the unpacked font */
+unsigned short *gBitmapTextCursor;  /* where the next character goes */
 
 /* Unpacks the font at the start of the cartridge, one halfword per row. */
-void func_8000B4E0(unsigned short *font)
+void bitmapFontUnpack(unsigned short *font)
 {
     unsigned int *source = FONT_ROM + 1;
     unsigned int word = source[-1];
@@ -41,13 +47,13 @@ void func_8000B4E0(unsigned short *font)
     int i, j, k;
     unsigned short value;
 
-    D_801130E0 = font;
+    gBitmapFont = font;
     for (i = 0; i < FONT_SIZE; i++) {
         *font++ = 0;
     }
-    for (i = 0; i < 3; i++) {
-        row = &D_801130E0[D_800D13A0[i].first * GLYPH_SIZE + 2];
-        for (j = 0; j < D_800D13A0[i].count; j++) {
+    for (i = 0; i < GLYPH_RANGE_COUNT; i++) {
+        row = &gBitmapFont[gBitmapGlyphRanges[i].first * GLYPH_SIZE + 2];
+        for (j = 0; j < gBitmapGlyphRanges[i].count; j++) {
             for (k = 0; k < GLYPH_ROWS; k++, row++) {
                 bits += GLYPH_COLUMNS;
                 if (bits & ~31) {
@@ -69,7 +75,7 @@ void func_8000B4E0(unsigned short *font)
 }
 
 /* Writes a number up to 999 as three characters, with spaces in front. */
-void func_8000B61C(unsigned short value, unsigned char *text)
+void bitmapTextFormatNumber(unsigned short value, unsigned char *text)
 {
     int number = value;
 
@@ -82,21 +88,21 @@ void func_8000B61C(unsigned short value, unsigned char *text)
 }
 
 /* Draws one character with a shadow. */
-void func_8000B6FC(int character, unsigned short color, unsigned short shadow)
+void bitmapTextDrawGlyph(int character, unsigned short color, unsigned short shadow)
 {
     unsigned short *row;
     unsigned short *out;
     int i, bit;
 
     if (character == CHAR_NARROW_SPACE) {
-        D_801130E4 += 5;
+        gBitmapTextCursor += 5;
         return;
     }
     if (character < CHAR_SPACE || character >= CHAR_END) {
         character = CHAR_UNKNOWN;
     }
-    row = &D_801130E0[(character - CHAR_SPACE) * GLYPH_SIZE];
-    out = D_801130E4;
+    row = &gBitmapFont[(character - CHAR_SPACE) * GLYPH_SIZE];
+    out = gBitmapTextCursor;
     for (i = 0; i < GLYPH_SIZE; i++) {
         for (bit = 15; bit >= 0; bit--) {
             if ((*row >> bit) & 1) {
@@ -108,26 +114,26 @@ void func_8000B6FC(int character, unsigned short color, unsigned short shadow)
         out += PICTURE_WIDTH - GLYPH_SIZE;
         row++;
     }
-    D_801130E4 += GLYPH_SIZE;
+    gBitmapTextCursor += GLYPH_SIZE;
 }
 
 /* Draws text of at most count characters. */
-void func_8000B7C0(const unsigned char *text, int count, unsigned short color, unsigned short shadow)
+void bitmapTextDraw(const unsigned char *text, int count, unsigned short color, unsigned short shadow)
 {
     while (count-- && *text) {
-        func_8000B6FC(*text++, color, shadow);
+        bitmapTextDrawGlyph(*text++, color, shadow);
     }
 }
 
-/* The same for text in ASCII. */
-void func_8000B84C(const unsigned char *text, int count, unsigned short color, unsigned short shadow)
+/* Draws up to count ASCII characters. Leaves out everything but A to Z, 0 to 9 and spaces. */
+void bitmapTextDrawAscii(const unsigned char *text, int count, unsigned short color, unsigned short shadow)
 {
     unsigned char character;
 
     while (count-- && *text) {
         character = *text++;
         if (character >= 'A' && character <= 'Z') {
-            character = character - 'A' + 26;
+            character = character - 'A' + CHAR_A;
         } else if (character >= '0' && character <= '9') {
             character = character - '0' + CHAR_ZERO;
         } else if (character == ' ') {
@@ -136,7 +142,7 @@ void func_8000B84C(const unsigned char *text, int count, unsigned short color, u
             character = 0;
         }
         if (character) {
-            func_8000B6FC(character, color, shadow);
+            bitmapTextDrawGlyph(character, color, shadow);
         }
     }
 }

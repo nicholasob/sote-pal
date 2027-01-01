@@ -1,9 +1,19 @@
-#include "robot.h"
-#include "turret.h"
+#include "actor_kinds.h"
+#include "aim.h"
+#include "aim_work.h"
+#include "frame_time.h"
+#include "level_state.h"
+#include "message_kinds.h"
+#include "particle_spawn.h"
+#include "shot.h"
+#include "sound_driver.h"
+#include "sound_ids.h"
+#include "trace.h"
+#include "transform.h"
 
 /*
- * The guns of the second list, actors of the kind 'rbgn'. They stay in their place and turn to their target.
- * guess: all names here.
+ * Rebel guns on Hoth, actors of the kind 'rbgn' (and GUN_BUILDING, the Echo Base building
+ * that burns on MESSAGE_BURN). They stay in place and turn toward their target.
  */
 
 #define GUN_OFF 0
@@ -43,37 +53,37 @@ typedef struct Gun {
     int unk104;
     float health;               /* 0x108 */
     int type;                   /* 0x10C, GUN_... */
-    Vec3 sparkPlaces[4];        /* 0x110 */
+    Vec3 sparkVelocities[4];    /* 0x110 */
     int sparks[4];              /* 0x140 */
 } Gun;
 
 /* times between shots */
-float D_800E2C10[GUN_FIRE_STEPS] = { 0.2f, 0.1f, 0.3f, 0.25f, 0.4f, 0.1f, 0.2f, 0.32f, 0.13f };
+float gGunFireDelays[GUN_FIRE_STEPS] = { 0.2f, 0.1f, 0.3f, 0.25f, 0.4f, 0.1f, 0.2f, 0.32f, 0.13f };
 /* Kinds of targets. The search stops at the first 0. guess: the size, nothing uses the last three words. */
-int D_800E2C34[7] = { 'ATAT', 'PRBT', 'ATST' };
-Vec3 D_800E2C50 = { -3.0f, 31.5f, 30.0f };  /* where the shots start */
-Vec3 D_800E2C5C = { -3.0f, 27.0f, 30.0f };  /* the same for GUN_TURNS */
-Vec3 D_8018F7A0;                /* where the building burns */
+int gGunTargetKinds[7] = { KIND_ATAT, KIND_PROBE, KIND_ATST };
+Vec3 gGunMuzzle = { -3.0f, 31.5f, 30.0f };          /* where the shots start */
+Vec3 gGunTurningMuzzle = { -3.0f, 27.0f, 30.0f };   /* the same for GUN_TURNS */
+Vec3 gGunBurnPoint;             /* where sparks fly out of the burning building */
 
-/* Finds the target that is best in front. */
-void func_800858A0(Gun *gun)
+/* Finds the nearest target within GUN_RANGE in any direction. */
+void gunFindTarget(Gun *gun)
 {
     TargetSearch search;
 
-    mat4GetRow3(gun->matrix, 3, search.position);
-    mat4GetRow3(gun->barrel, 1, search.forward);
+    mat4GetRowVec3(gun->matrix, 3, search.position);
+    mat4GetRowVec3(gun->barrel, 1, search.forward);
     search.position[2] += GUN_HEIGHT;
-    func_80004E28(&gun->aim, (Target *)gun, search.position, D_800E2C34, GUN_RANGE, -1.0f);
+    aimFind(&gun->aim, (Target *)gun, search.position, gGunTargetKinds, GUN_RANGE, -1.0f);
 }
 
-/* A place at the gun, up to 10 away in each direction */
+/* A place at the gun, GUN_HEIGHT above its base and up to 10 away from there in each direction */
 #define PLACE_NEAR(point, gun) \
     COPY3(point, (gun)->matrix[3]); \
     point[2] += GUN_HEIGHT; \
     SCATTER(point, 20.0)
 
 /* Lets a gun go over to another state. */
-void func_80085924(Gun *gun, int state)
+void gunSetState(Gun *gun, int state)
 {
     int i;
     Vec3 point;
@@ -94,7 +104,7 @@ void func_80085924(Gun *gun, int state)
     case GUN_FIRE:
         gun->timer = 0;
         gun->step = 0;
-        gun->fireTime = D_800E2C10[0];
+        gun->fireTime = gGunFireDelays[0];
         break;
     case GUN_FALL:
         gun->aim.target = 0;
@@ -102,8 +112,8 @@ void func_80085924(Gun *gun, int state)
         gun->step = 50;
         for (i = 0; i < 1; i++) {
             PLACE_NEAR(point, gun);
-            func_80064A0C(point, 0, 2, RANDOM() * 8.0f + 6.0);
-            func_800072C0(73, 6, PITCH(0.5, 1.5), 24000, 0);
+            particleAdd(point, 0, PARTICLE_KIND_EXPLOSION, RANDOM() * 8.0f + 6.0);
+            soundPlay(SOUND_EXPLOSION_2, 6, RANDOM_PITCH(0.5, 1.5), 24000, 0);
         }
         for (i = 0; i < 1; i++) {
             PLACE_NEAR(point, gun);
@@ -116,18 +126,18 @@ void func_80085924(Gun *gun, int state)
         gun->timer = 0;
         gun->step = RANDOM() * 40.0f + 40.0f;
         if (gun->type == GUN_BUILDING) {
-            func_800663D8(gun->sparks, gun->sparkPlaces, 4, 4, gun->timer, 50.0f);
-            vec3Copy(D_8018F7A0, gun->matrix[3]);
-            D_8018F7A0[0] += -45.0 + (RANDOM() - 0.5) * 70.0;
-            D_8018F7A0[1] += -45.0 + (RANDOM() - 0.5) * 70.0;
-            D_8018F7A0[2] += RANDOM() * 100.0f;
+            sparksStart(gun->sparks, gun->sparkVelocities, 4, 4, gun->timer, 50.0f);
+            vec3Copy(gGunBurnPoint, gun->matrix[3]);
+            gGunBurnPoint[0] += -45.0 + (RANDOM() - 0.5) * 70.0;
+            gGunBurnPoint[1] += -45.0 + (RANDOM() - 0.5) * 70.0;
+            gGunBurnPoint[2] += RANDOM() * 100.0f;
         }
         break;
     }
 }
 
 /* Turns the barrel towards the target. */
-void func_80085E40(Gun *gun)
+void gunAim(Gun *gun)
 {
     Vec3 targetPosition;
     Vec3 position;
@@ -147,15 +157,15 @@ void func_80085E40(Gun *gun)
     float *axis;
     float elapsed;
 
-    elapsed = D_80190068;
+    elapsed = gFrameSeconds;
     if (elapsed > 0.1f) {
         elapsed = 0.1f;
     }
-    mat4GetRow3(gun->matrix, 3, position);
-    mat4GetRow3(gun->barrel, 1, forward);
+    mat4GetRowVec3(gun->matrix, 3, position);
+    mat4GetRowVec3(gun->barrel, 1, forward);
     position[2] += GUN_HEIGHT;
     if (gun->aim.target != 0) {
-        mat4GetRow3(gun->aim.target->matrix, 3, targetPosition);
+        mat4GetRowVec3(gun->aim.target->matrix, 3, targetPosition);
         vec3AddScaled(targetPosition, targetPosition, gun->aim.distance * 0.1f, gun->aim.target->matrix[1]);
         targetPosition[2] += gun->aim.target->bottom + (gun->aim.target->top - gun->aim.target->bottom) / 2;
         SUBTRACT3(toTarget, targetPosition, position);
@@ -212,11 +222,11 @@ void func_80085E40(Gun *gun)
 
 /* Fires one shot. */
 #define FIRE(gun, start) \
-    func_800324B0(mats.m, start, 0, 1.0f, 1000.0f, 60.0f, 1.0f, 0x42, (Actor *)gun); \
+    shotFire(mats.m, start, 0, 1.0f, 1000.0f, 60.0f, 1.0f, SHOT_BY_PLAYER | SHOT_REBEL_GUN, (Actor *)gun); \
     vec3Copy(mats.other[3], start)
 
 /* One frame of a gun, before all have moved. */
-void func_80086158(Gun *gun)
+void gunUpdate(Gun *gun)
 {
     MatrixPair mats;
     /* guess: the two effects use a common size and sound pitch local. */
@@ -226,30 +236,31 @@ void func_80086158(Gun *gun)
     Pose pose;
     Vec3 point;
 
+    /* As the base burns, sparks fly from one spot and then another. */
     if (gun->type == GUN_BUILDING) {
         if (gun->state != GUN_BURN) {
             return;
         }
-        if (!(func_800B9750() & 3)) {
+        if (!(randomNumber() & 3)) {
             COPY3(point, gun->matrix[3]);
             point[0] += (RANDOM() - 0.5) * 150.0;
             point[1] += (RANDOM() - 0.5) * 150.0;
             point[2] += RANDOM() * 100.0f;
             size = RANDOM() * 20.0f + 10.0;
-            func_80064A0C(point, 0, 2, size);
+            particleAdd(point, 0, PARTICLE_KIND_EXPLOSION, size);
             point[0] += (RANDOM() - 0.5) * 15.0;
             point[1] += (RANDOM() - 0.5) * 15.0;
             point[2] += (RANDOM() - 0.5) * 10.0;
             size = RANDOM() * 20.0f + 10.0;
-            func_80064A60(point, 0, 2, size, 0.5f, 10, 10, 10, 150, 0);
-            pitch = PITCH(0.5, 1.5);
-            func_800072C0(72, 6, pitch, 32000, 0);
+            particleAddColored(point, 0, PARTICLE_KIND_EXPLOSION, size, 0.5f, 10, 10, 10, 150, 0);
+            pitch = RANDOM_PITCH(0.5, 1.5);
+            soundPlay(SOUND_EXPLOSION, 6, pitch, 32000, 0);
         }
         gun->timer++;
-        COPY3(point, D_8018F7A0);
-        func_800666DC(point, gun->sparks, gun->sparkPlaces, 4, gun->timer, 16, gun, 9);
+        COPY3(point, gGunBurnPoint);
+        sparksShow(point, gun->sparks, gun->sparkVelocities, 4, gun->timer, SHOT_SILENT, gun, PARTICLE_TYPE_SPARKS);
         if (gun->timer > gun->step) {
-            func_80085924(gun, GUN_BURN);
+            gunSetState(gun, GUN_BURN);
         }
         return;
     }
@@ -257,62 +268,66 @@ void func_80086158(Gun *gun)
     case GUN_OFF:
         break;
     case GUN_SEARCH:
+        /* The Rebel gun looks for walkers and probe droids within range. */
         if (!(++gun->timer & 15)) {
-            func_800858A0(gun);
+            gunFindTarget(gun);
         }
         if (gun->aim.target != 0 && gun->aim.distance <= GUN_RANGE) {
-            func_80085924(gun, GUN_FIRE);
+            gunSetState(gun, GUN_FIRE);
         }
         break;
     case GUN_FIRE:
         if (!(++gun->timer & 15)) {
-            func_800858A0(gun);
+            gunFindTarget(gun);
         }
         if (gun->aim.target == 0 || gun->aim.distance > GUN_RANGE) {
-            func_80085924(gun, GUN_SEARCH);
+            gunSetState(gun, GUN_SEARCH);
         } else {
-            gun->fireTime -= D_80190068;
+            gun->fireTime -= gFrameSeconds;
             if (gun->fireTime <= 0.0f && gun->aim.distance <= 1750.0f && gun->aim.facing >= 0.866f) {
                 gun->step++;
                 if (gun->step >= GUN_FIRE_STEPS) {
                     gun->step = 0;
                 }
-                gun->fireTime = D_800E2C10[gun->step];
+                gun->fireTime = gGunFireDelays[gun->step];
+
+                /* The gun fires level, with a little scatter to either side. */
                 mat4Copy(mats.m, gun->barrel);
                 vec3Copy(mats.m[3], gun->matrix[3]);
-                func_800105F8(mats.m, &pose);
+                mat4ToPose(mats.m, &pose);
                 pose.angles[0] += RANDOM_SIGNED() * (6.0f / DIFFICULTY);
                 pose.angles[1] = 0.0f;
-                func_80010B54(mats.m, &pose);
-                func_80010F10(mats.other);
+                mat4FromPose(mats.m, &pose);
+                mat4Identity(mats.other);
                 if (gun->type == GUN_TURNS) {
                     mats.m[3][2] -= 2.75;
-                    FIRE(gun, D_800E2C5C);
+                    FIRE(gun, gGunTurningMuzzle);
                 } else {
-                    FIRE(gun, D_800E2C50);
+                    FIRE(gun, gGunMuzzle);
                 }
                 mat4PreMultiply(mats.m, mats.other);
                 muzzle = mats.m[3];
-                func_8000743C(10, 4, 0.25f, 30000, muzzle, 0);
-                func_800649A8(muzzle, 0, 3, 1.0f, 0.2f);
+                soundPlayAt(SOUND_HEAVY_LASER, 4, 0.25f, 30000, muzzle, 0);
+                particleAddOptional(muzzle, 0, PARTICLE_KIND_FLASH, 1.0f, 0.2f);
             }
         }
         break;
     case GUN_FALL:
+        /* Smoke and explosions mark the last moments of a gun on Hoth. */
         gun->timer++;
-        if (!(func_800B9750() & 3)) {
+        if (!(randomNumber() & 3)) {
             PLACE_NEAR(point, gun);
             size = RANDOM() * 8.0f + 6.0;
-            func_80064A0C(point, 0, 2, size);
-            pitch = PITCH(0.5, 1.5);
-            func_800072C0(73, 6, pitch, 24000, 0);
+            particleAdd(point, 0, PARTICLE_KIND_EXPLOSION, size);
+            pitch = RANDOM_PITCH(0.5, 1.5);
+            soundPlay(SOUND_EXPLOSION_2, 6, pitch, 24000, 0);
         }
-        if (func_800B9750() & 4) {
+        if (randomNumber() & 4) {
             PLACE_NEAR(point, gun);
             SMOKE(point);
         }
         if (gun->timer > gun->step) {
-            func_80085924(gun, GUN_BURN);
+            gunSetState(gun, GUN_BURN);
         }
         break;
     case GUN_BURN:
@@ -321,7 +336,7 @@ void func_80086158(Gun *gun)
 }
 
 /* Turns a gun after all have moved. */
-void func_80086C68(Gun *gun)
+void gunUpdateLate(Gun *gun)
 {
     int state;
 
@@ -332,30 +347,30 @@ void func_80086C68(Gun *gun)
              * The shared turn leaves no observable search-only action. */
             if (state == GUN_SEARCH) {
             }
-            func_80085E40(gun);
+            gunAim(gun);
         }
     }
 }
 
 /* Places the nodes of a gun. */
-void func_80086CB0(Gun *gun)
+void gunDraw(Gun *gun)
 {
     Mat4 m;
 
     switch (gun->type) {
     case GUN_WITH_BARREL:
         if (gun->barrelNode != 0) {
-            func_80011378(gun->barrelNode, gun->barrel);
+            nodeSetMatrix(gun->barrelNode, gun->barrel);
         }
         if (gun->bodyNode != 0) {
-            func_80011378(gun->bodyNode, gun->matrix);
+            nodeSetMatrix(gun->bodyNode, gun->matrix);
         }
         break;
     case GUN_TURNS:
         if (gun->bodyNode != 0) {
             mat4Copy(m, gun->barrel);
             vec3Copy(m[3], gun->matrix[3]);
-            func_80011378(gun->bodyNode, m);
+            nodeSetMatrix(gun->bodyNode, m);
         }
         break;
     case GUN_BUILDING:
@@ -370,14 +385,14 @@ void func_80086CB0(Gun *gun)
 }
 
 /* What a gun does with a message. */
-void func_80086D9C(Gun *gun, void *message, void *sameMessage)
+void gunReceive(Gun *gun, void *message, void *sameMessage)
 {
     Actor *sender;
     int answer[2];
     Vec3 place;
 
     switch (*(int *)message) {
-    case 'shot':
+    case MESSAGE_SHOT:
         if (gun->type == GUN_BUILDING) {
             return;
         }
@@ -385,32 +400,32 @@ void func_80086D9C(Gun *gun, void *message, void *sameMessage)
             gun->health -= ((ShotMessage *)sameMessage)->strength;
             sender = ((ShotMessage *)message)->sender;
             if (((ShotMessage *)message)->flags & SHOT_BY_PLAYER) {
-                if (func_800266CC(KIND_SPEEDER, 0) == sender) {
-                    answer[0] = 'frnd';
+                if (actorGet(KIND_SPEEDER, 0) == sender) {
+                    answer[0] = MESSAGE_FRIEND;
                 }
-                func_80026744(sender, answer);
+                actorSend(sender, answer);
             }
             vec3Copy(place, ((ShotMessage *)message)->position);
-            if (func_800266CC(KIND_SPEEDER, 0) == sender) {
-                func_800072C0(75, 6, PITCH(0.75, 1.25), 24000, 0);
+            if (actorGet(KIND_SPEEDER, 0) == sender) {
+                soundPlay(SOUND_HIT, 6, RANDOM_PITCH(0.75, 1.25), 24000, 0);
             } else {
-                func_8000743C(75, 6, PITCH(0.25, 0.75), 32000, place, 0);
+                soundPlayAt(SOUND_HIT, 6, RANDOM_PITCH(0.25, 0.75), 32000, place, 0);
             }
         }
         break;
-    case 'wake':
+    case MESSAGE_APPEAR:
         if (gun != 0) {
-            gun->flags &= ~TARGET_IGNORED;
+            gun->flags &= ~ACTOR_IGNORED;
         }
         break;
-    case 'exit':
+    case MESSAGE_BURN:
         if (gun->type == GUN_BUILDING) {
-            func_80085924(gun, GUN_BURN);
+            gunSetState(gun, GUN_BURN);
         }
         break;
     }
     if (gun->state != GUN_OFF && gun->state != GUN_BURN && gun->health <= 0.0f) {
-        func_80085924(gun, GUN_FALL);
+        gunSetState(gun, GUN_FALL);
         if (gun->barrelNode != 0) {
             HIDE_NODE(gun->barrelNode);
         }

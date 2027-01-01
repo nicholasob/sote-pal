@@ -1,16 +1,19 @@
-#include "train.h"
 #include "angles.h"
-#include "actor_message.h"
 #include "camera.h"
-#include "node_state.h"
-#include "parts.h"
+#include "frame_time.h"
+#include "level_state.h"
+#include "message_kinds.h"
+#include "options.h"
 #include "particle_spawn.h"
-#include "racer_math.h"
 #include "render.h"
+#include "shot.h"
+#include "sound_driver.h"
+#include "sound_ids.h"
 #include "trace.h"
+#include "train.h"
+#include "transform.h"
 
-/* guess: guns that ride beside the train. */
-#define RANDOM_SIGNED() ((float)func_800B9750() / 1073741824.0f - 1.0f)
+/* Turrets and hovering guns along the Ord Mantell hover train ('TGun'). */
 
 /* How a gun starts. All tables have a line for each gun. */
 typedef struct GunSkill {
@@ -27,55 +30,52 @@ typedef struct GunPath {
 } GunPath;
 
 typedef struct GunTrigger {
-    int car;                    /* guess: whose place on the path starts the gun, -1 for none */
-    int point;                  /* guess: the place, as startPoint and startT of TrainGun. Only car is read here */
+    int car;                    /* starts the gun, NO_CAR for none. Only that is tested, the car is TrainGun.trigger */
+    int point;                  /* the same as startPoint and startT of TrainGun. Only car is read here */
     float t;
 } GunTrigger;
 
-extern int D_800D5B30;          /* guess: this is the demo */
-extern int D_800D1180;          /* guess: lines also hit the back of a triangle */
-
 /* One value for each GUN_SKILL. */
-float D_800E5EB0[] = { 4.0f, 0.1f, 0.2f, 0.5f };  /* how far a shot can miss, in degrees */
-float D_800E5EC0[] = { 4.0f, 25.0f, 4.0f, 4.0f };  /* how fast the barrel turns */
+float gTrainGunSpreads[] = { 4.0f, 0.1f, 0.2f, 0.5f };  /* how far a shot can miss, in degrees */
+float gTrainGunTurnRates[] = { 4.0f, 25.0f, 4.0f, 4.0f };   /* how fast the barrel turns */
 
-/* skill, health, on the path */
-GunSkill D_800E5ED0[] = {
-    { 3, 20, 1 },
-    { 2, 20, 1 },
-    { 1, 20, 1 },
-    { 1, 20, 1 },
-    { 1, 20, 1 },
-    { 2, 60, 1 },
-    { 1, 20, 1 },
-    { 1, 20, 1 },
-    { 2, 20, 1 },
-    { 1, 20, 1 },
-    { 1, 20, 1 },
-    { 1, 20, 1 },
-    { 2, 20, 1 },
-    { 2, 40, 0 },
-    { 3, 40, 0 },
-    { 1, 90, 1 },
-    { 1, 40, 0 },
-    { 2, 40, 0 },
-    { 1, 20, 1 },
-    { 2, 40, 0 },
-    { 1, 40, 0 },
-    { 3, 40, 0 },
-    { 2, 40, 0 },
-    { 3, 40, 0 },
-    { 3, 20, 1 },
-    { 2, 30, 1 },
-    { -1, 30, 1 },
-    { -1, 20, 1 },
-    { -1, 30, 1 },
-    { -1, 20, 1 },
-    { -1, 30, 1 }
+/* skill (EASY/MEDIUM/HARD or negated ceiling), health, on the path */
+GunSkill gTrainGunSettings[] = {
+    { HARD, 20, 1 },
+    { MEDIUM, 20, 1 },
+    { EASY, 20, 1 },
+    { EASY, 20, 1 },
+    { EASY, 20, 1 },
+    { MEDIUM, 60, 1 },
+    { EASY, 20, 1 },
+    { EASY, 20, 1 },
+    { MEDIUM, 20, 1 },
+    { EASY, 20, 1 },
+    { EASY, 20, 1 },
+    { EASY, 20, 1 },
+    { MEDIUM, 20, 1 },
+    { MEDIUM, 40, 0 },
+    { HARD, 40, 0 },
+    { EASY, 90, 1 },
+    { EASY, 40, 0 },
+    { MEDIUM, 40, 0 },
+    { EASY, 20, 1 },
+    { MEDIUM, 40, 0 },
+    { EASY, 40, 0 },
+    { HARD, 40, 0 },
+    { MEDIUM, 40, 0 },
+    { HARD, 40, 0 },
+    { HARD, 20, 1 },
+    { MEDIUM, 30, 1 },
+    { -EASY, 30, 1 },
+    { -EASY, 20, 1 },
+    { -EASY, 30, 1 },
+    { -EASY, 20, 1 },
+    { -EASY, 30, 1 }
 };
 
 /* A gun on the path takes only its angles from here. */
-Pose D_800E6044[] = {
+Pose gTrainGunPoses[] = {
     { { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f } },
     { { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f } },
     { { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f } },
@@ -109,7 +109,8 @@ Pose D_800E6044[] = {
     { { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f } }
 };
 
-GunTrigger D_800E632C[] = {
+/* Trigger car, waypoint, and path t for each gun; reset checks only car. */
+GunTrigger gTrainGunTriggers[] = {
     { 0, 1, 0.0f },
     { 0, 8, 0.0f },
     { 1, 15, 0.5f },
@@ -144,7 +145,7 @@ GunTrigger D_800E632C[] = {
 };
 
 /* points, t, speed, length */
-GunPath D_800E64A0[] = {
+GunPath gTrainGunPaths[] = {
     { { 0, 1, 2, 3 }, 0.2f, 0.0f, -1.0f },
     { { 7, 8, 9, 10 }, 0.4f, 0.0f, -1.0f },
     { { 14, 15, 16, 17 }, 0.6f, 0.0f, -1.0f },
@@ -179,13 +180,14 @@ GunPath D_800E64A0[] = {
 };
 
 /* Turns the barrel to the target. */
-void func_800A3F80(TrainGun *gun) {
+void trainGunAim(TrainGun *gun)
+{
     Pose pose;
     Vec3 direction;
     float turnChange;
     float riseChange;
     int skill;
-    /* guess: the order and names of the turning calculations. */
+    /* guess: the order of the turning calculations. */
     float yaw;
     float pitch;
     float rate;
@@ -194,7 +196,7 @@ void func_800A3F80(TrainGun *gun) {
     float minRise;
 
     if (gun != 0 && gun->target != 0) {
-        func_800105F8(gun->barrel, &pose);
+        mat4ToPose(gun->barrel, &pose);
         if (gun->options & GUN_FIXED) {
             gun->turn = 0.0f;
             gun->rise = 0.0f;
@@ -227,24 +229,26 @@ void func_800A3F80(TrainGun *gun) {
         while (turnChange > 180.0) {
             turnChange -= 360.0;
         }
-        rate = D_800E5EC0[skill];
-        elapsed = D_80190068;
+        rate = gTrainGunTurnRates[skill];
+        elapsed = gFrameSeconds;
         pose.angles[0] += turnChange * 0.5f * rate * elapsed;
         riseChange = gun->rise - pose.angles[1];
         pose.angles[1] += riseChange * 0.5f * rate * elapsed;
         if (gun->fireTime < 0.0) {
-            pose.angles[0] += (double)(RANDOM_SIGNED() * D_800E5EB0[skill]);
-            pose.angles[1] += (double)(RANDOM_SIGNED() * D_800E5EB0[skill]);
+            pose.angles[0] += (double)(RANDOM_SIGNED() * gTrainGunSpreads[skill]);
+            pose.angles[1] += (double)(RANDOM_SIGNED() * gTrainGunSpreads[skill]);
         }
-        func_80010B54(gun->barrel, &pose);
+        mat4FromPose(gun->barrel, &pose);
     }
 }
 
-void func_800A42A4(TrainGun *gun) {
+/* Sees once a second whether the area of the gun is shown. A hidden gun keeps the area that it had. */
+void trainGunUpdate(TrainGun *gun)
+{
     Area *area;
     float duration;
 
-    duration = D_80190068;
+    duration = gFrameSeconds;
     if (gun->options & GUN_HIDDEN) {
         gun->hideTime -= duration;
         if (gun->hideTime <= 0.0f) {
@@ -255,7 +259,7 @@ void func_800A42A4(TrainGun *gun) {
             gun->hideTime = 1.0f;
         }
     } else {
-        area = func_8000C234(gun->matrix[3]);
+        area = areaNearest(gun->matrix[3]);
         gun->area = area;
         gun->hideTime -= duration;
         if (gun->hideTime <= 0.0f) {
@@ -267,8 +271,9 @@ void func_800A42A4(TrainGun *gun) {
     }
 }
 
-/* Fires if nothing stands between the gun and its target. */
-void func_800A43A8(TrainGun *gun) {
+/* Fires if the target is near enough and nothing stands in between. */
+void trainGunFire(TrainGun *gun)
+{
     Mat4 aim;
     float pitch;
     float distance;
@@ -280,22 +285,24 @@ void func_800A43A8(TrainGun *gun) {
     mat4Multiply(aim, gun->barrel, gun->matrix);
     COPY3(goal, gun->target->matrix[3]);
     goal[2] += 4.0;
-    D_800D1180 = 1;
-    distance = func_80065DF0(goal, aim[3], gun->area, &actor, &area, 0.0f, 1);
-    D_800D1180 = 0;
+    gRaysHitBacks = 1;
+    distance = lineTrace(goal, aim[3], gun->area, &actor, &area, 0.0f, 1);
+    gRaysHitBacks = 0;
     SUBTRACT3(difference, goal, aim[3]);
-    if (func_800BBB5C(difference[0] * difference[0] + difference[1] * difference[1] + difference[2] * difference[2],
-                      0.4f)
+    if (viewReaches(difference[0] * difference[0] + difference[1] * difference[1] + difference[2] * difference[2],
+                    0.4f)
         && (distance <= 0.0 || actor == gun->target)) {
         pitch = (RANDOM_SIGNED() * 0.3 + 1.0) * 0.5;
-        func_8000743C(3, 4, pitch, 30000, gun->matrix[3], 0);
-        func_800324B0(aim, gun->muzzle, gun->area, 0.5f, 1600.0f, 40.0f, (DIFFICULTY - 1) * 4.5f + 1.0f, 0,
-                      (Actor *)gun);
+        soundPlayAt(SOUND_BLASTER, 4, pitch, 30000, gun->matrix[3], 0);
+        shotFire(aim, gun->muzzle, gun->area, 0.5f, 1600.0f, 40.0f, (DIFFICULTY - 1) * 4.5f + 1.0f, 0,
+                 (Actor *)gun);
     }
 }
 
-void func_800A45CC(TrainGun *gun) {
-    /* guess: path braking and carrier tracking settings. */
+/* Advances the gun along its path or beside the player, applies bob/sway, aims and fires. */
+void trainGunUpdateLate(TrainGun *gun)
+{
+    /* guess: settings for braking and for staying beside the player. */
     const int inactive = GUN_HIDDEN | GUN_PAUSED | GUN_DEAD;
     int stopPoint;
     const float stopSpeed = 0.002f;
@@ -335,7 +342,7 @@ void func_800A45CC(TrainGun *gun) {
             }
         } else {
             if (gun->options & GUN_ON_PATH) {
-                func_8001CDC8(&gun->path, gun->base);
+                pathFollow(&gun->path, gun->base);
             }
             if (gun->options & GUN_STOPS) {
                 speed = gun->path.speed;
@@ -353,27 +360,27 @@ void func_800A45CC(TrainGun *gun) {
                 if (stopPoint != -1 && gun->trigger != 0 && gun->trigger->points[0] >= stopPoint) {
                     gun->options |= GUN_STOPS;
                 }
-                if (gun->options & GUN_WITH_CARRIER) {
-                    /* Project the error from the desired carrier offset onto the path. */
-                    carrierMatrix = gun->carrier->matrix;
-                    carrierOffset = gun->carrierPlace;
-                    mat4Rotate(place, carrierOffset, carrierMatrix);
-                    SUBTRACT3(distance, gun->carrier->matrix[3], gun->base[3]);
+                if (gun->options & GUN_WITH_PLAYER) {
+                    /* Project the way to the place beside the player onto the path. */
+                    carrierMatrix = gun->player->matrix;
+                    carrierOffset = gun->playerOffset;
+                    mat4TransformDirection(place, carrierOffset, carrierMatrix);
+                    SUBTRACT3(distance, gun->player->matrix[3], gun->base[3]);
                     TRAIN_ADD3(distance, distance, place);
                     pathForward = gun->base[1];
                     alongTrack = vec3Dot(pathForward, distance);
                     correction = alongTrack / couplingScale;
-                    gun->path.speed = gun->carrierPath->speed + correction;
+                    gun->path.speed = gun->carPath->speed + correction;
                 }
             }
         }
-        /* The mount offset uses the gun path axes, as in func_800A4CDC. */
+        /* The mount offset uses the gun path axes, as in trainGunReset. */
         mountOffset = gun->offset;
-        mat4Rotate(place, mountOffset, gun->base);
+        mat4TransformDirection(place, mountOffset, gun->base);
         basePosition = gun->base[3];
         TRAIN_ADD3(gun->matrix[3], basePosition, place);
         if (gun->bobPeriod != 0.0f) {
-            gun->bobAngle += degreesPerTurn * D_80190068 / gun->bobPeriod;
+            gun->bobAngle += degreesPerTurn * gFrameSeconds / gun->bobPeriod;
             while (gun->bobAngle > wrapAngle) {
                 gun->bobAngle -= wrapAngle;
             }
@@ -381,7 +388,7 @@ void func_800A45CC(TrainGun *gun) {
             gun->matrix[3][2] += gun->bobHeight * sine;
         }
         if (gun->swayPeriod != 0.0f) {
-            gun->swayAngle += degreesPerTurn * D_80190068 / gun->swayPeriod;
+            gun->swayAngle += degreesPerTurn * gFrameSeconds / gun->swayPeriod;
             while (gun->swayAngle > wrapAngle) {
                 gun->swayAngle -= wrapAngle;
             }
@@ -393,88 +400,93 @@ void func_800A45CC(TrainGun *gun) {
             gun->matrix[3][2] = gun->matrix[3][2] + gunSide[2] * (swayWidth * sine);
         }
         if (gun->target != 0) {
-            func_800A3F80(gun);
+            trainGunAim(gun);
             if (!(gun->options & GUN_WAITS)) {
                 fireTime = gun->fireTime;
                 if (fireTime < 0.0f) {
-                    func_800A43A8(gun);
-                    fireRoll = func_800B9750();
+                    trainGunFire(gun);
+                    fireRoll = randomNumber();
                     fireLow = gun->fireLow;
                     gun->fireTime = (fireRoll / 2147483648.0f) * (gun->fireHigh - fireLow) + fireLow;
                 }
-                gun->fireTime -= D_80190068;
+                gun->fireTime -= gFrameSeconds;
             }
         }
     }
 }
 
-void func_800A4A44(TrainGun *gun) {
+/* Shows or hides the gun and places its base and, on it, the barrel. */
+void trainGunDraw(TrainGun *gun)
+{
     if (!(gun->options & (GUN_HIDDEN | GUN_DEAD))) {
         if (gun->node != 0) {
             SHOW_NODE(gun->node);
-            SUBTRACT3(gun->matrix[3], gun->matrix[3], D_80112D00);
-            func_80011378(gun->node, gun->matrix);
-            TRAIN_ADD3(gun->matrix[3], gun->matrix[3], D_80112D00);
+            SUBTRACT3(gun->matrix[3], gun->matrix[3], gViewOrigin);
+            nodeSetMatrix(gun->node, gun->matrix);
+            TRAIN_ADD3(gun->matrix[3], gun->matrix[3], gViewOrigin);
         }
         if (gun->barrelNode != 0) {
-            func_80011378(gun->barrelNode, gun->barrel);
+            nodeSetMatrix(gun->barrelNode, gun->barrel);
         }
     } else {
         HIDE_NODE(gun->node);
     }
 }
 
-void func_800A4B40(TrainGun *gun, ShotMessage *message, ShotMessage *sameMessage) {
+/* Handles checkpoint resets, player shots, and start/stop messages. */
+void trainGunReceive(TrainGun *gun, ShotMessage *message, ShotMessage *sameMessage)
+{
     float *position;
 
     switch (message->kind) {
-        case 'RSet':
-            func_800A4CDC(gun);
+        case MESSAGE_RESET:
+            trainGunReset(gun);
             break;
-        case 'shot':
-            if (message->flags & 0x40) {
+        case MESSAGE_SHOT:
+            if (message->flags & SHOT_BY_PLAYER) {
                 gun->health = gun->health - sameMessage->strength;
                 if (gun->health <= 0) {
                     position = gun->matrix[3];
-                    func_8000743C(72, 4, 0.2f, 30000, position, 0);
-                    func_80064D38(position, gun->matrix[1], 0, RANDOM() * 0.5 + 20.0f * gun->radius, 4, 0);
+                    soundPlayAt(SOUND_EXPLOSION, 4, 0.2f, 30000, position, 0);
+                    particleAddMark(position, gun->matrix[1], PARTICLE_KIND_PUFF, RANDOM() * 0.5 + 20.0f * gun->radius,
+                                    MARK_IGNORED, 0);
                     HIDE_NODE(gun->node);
                     gun->options |= GUN_DEAD;
                     gun->radius = -1.0f;
                 }
             }
             break;
-        case 'Mst0':
+        case MESSAGE_STOP:
             gun->options |= GUN_PAUSED;
             break;
-        case 'Mst1':
+        case MESSAGE_START:
             gun->options &= ~GUN_PAUSED;
             break;
     }
 }
 
 /* Puts a gun of the train back to its start, or takes it out if the difficulty does not have it. */
-void func_800A4CDC(TrainGun *gun)
+void trainGunReset(TrainGun *gun)
 {
     int id;
     Vec3 offset;
     int skip;
     short level;
-    short old;
+    short savedDifficulty;
 
     skip = 0;
     id = gun->id;
-    level = D_800D5B30 ? 3 : D_80113100.difficulty;
-    if (D_800E5ED0[id].skill == 0) {
+    level = gJediDifficulty ? HARD : gLevelState.difficulty;
+    if (gTrainGunSettings[id].skill == 0) {
         skip = 1;
     } else {
-        if (level == 1 && (D_800E5ED0[id].skill == 2 || D_800E5ED0[id].skill == 3)) {
+        if (level == EASY && (gTrainGunSettings[id].skill == MEDIUM || gTrainGunSettings[id].skill == HARD)) {
             skip = 1;
         }
-        if (level == 2 && (D_800E5ED0[id].skill == -1 || D_800E5ED0[id].skill == 3)) {
+        if (level == MEDIUM && (gTrainGunSettings[id].skill == -EASY || gTrainGunSettings[id].skill == HARD)) {
             skip = 1;
         }
-        if (level == 3 && (D_800E5ED0[id].skill == -1 || D_800E5ED0[id].skill == -2)) {
+        if (level == HARD && (gTrainGunSettings[id].skill == -EASY || gTrainGunSettings[id].skill == -MEDIUM)) {
             skip = 1;
         }
     }
@@ -487,30 +499,30 @@ void func_800A4CDC(TrainGun *gun)
         return;
     }
     gun->options &= ~GUN_STOPS;
-    func_80010B54(gun->matrix, &D_800E6044[id]);
-    func_800105F8(gun->matrix, &gun->pose);
-    gun->turn = D_800E6044[id].angles[0];
+    mat4FromPose(gun->matrix, &gTrainGunPoses[id]);
+    mat4ToPose(gun->matrix, &gun->pose);
+    gun->turn = gTrainGunPoses[id].angles[0];
     COPY_MATRIX(gun->base, gun->matrix);
     gun->options &= ~GUN_DEAD;
-    old = D_80113100.difficulty;
-    if (D_800D5B30) {
-        D_80113100.difficulty = 2;
+    savedDifficulty = gLevelState.difficulty;
+    if (gJediDifficulty) {
+        gLevelState.difficulty = MEDIUM;
     }
-    gun->health = (double)D_800E5ED0[id].health
-        * (D_80113100.difficulty == 1 ? 1.0 : D_80113100.difficulty == 3 ? 1.5 : 1.0);
-    D_80113100.difficulty = old;
-    gun->path.points[0] = D_800E64A0[id].points[0];
-    gun->path.points[1] = D_800E64A0[id].points[1];
-    gun->path.points[2] = D_800E64A0[id].points[2];
-    gun->path.points[3] = D_800E64A0[id].points[3];
-    gun->path.t = D_800E64A0[id].t;
-    gun->path.speed = D_800E64A0[id].speed;
-    gun->path.length = D_800E64A0[id].length;
-    if (D_800E5ED0[id].onPath) {
-        func_8001CDC8(&gun->path, gun->base);
+    gun->health = (double)gTrainGunSettings[id].health
+        * (gLevelState.difficulty == EASY ? 1.0 : gLevelState.difficulty == HARD ? 1.5 : 1.0);
+    gLevelState.difficulty = savedDifficulty;
+    gun->path.points[0] = gTrainGunPaths[id].points[0];
+    gun->path.points[1] = gTrainGunPaths[id].points[1];
+    gun->path.points[2] = gTrainGunPaths[id].points[2];
+    gun->path.points[3] = gTrainGunPaths[id].points[3];
+    gun->path.t = gTrainGunPaths[id].t;
+    gun->path.speed = gTrainGunPaths[id].speed;
+    gun->path.length = gTrainGunPaths[id].length;
+    if (gTrainGunSettings[id].onPath) {
+        pathFollow(&gun->path, gun->base);
         COPY3(gun->matrix[3], gun->base[3]);
     }
-    if (D_800E632C[id].car == -1) {
+    if (gTrainGunTriggers[id].car == NO_CAR) {
         gun->options &= ~GUN_WAITS;
     } else {
         gun->options |= GUN_WAITS;
@@ -518,7 +530,7 @@ void func_800A4CDC(TrainGun *gun)
     if (gun->stopPoint != -1 && gun->trigger && gun->trigger->points[0] >= gun->stopPoint) {
         gun->options |= GUN_STOPS;
     }
-    mat4Rotate(offset, gun->offset, gun->base);
+    mat4TransformDirection(offset, gun->offset, gun->base);
     TRAIN_ADD3(gun->matrix[3], gun->base[3], offset);
-    gun->area = func_8000C234(gun->matrix[3]);
+    gun->area = areaNearest(gun->matrix[3]);
 }

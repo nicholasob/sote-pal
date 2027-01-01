@@ -3,33 +3,35 @@
 /* guess: the file name, and that the three functions share a file. There is
  * no padding between them, so each could also be a file of its own. IDO places
  * the definitions in reverse order at -O3. */
-extern void func_800C7CDC(ALEventQueue *evtq, ALEvent *evt, int delta);
 
-void func_800BFDE0(ALSndPlayer *sndp)
+/* Posts an event to begin release and stop playback of the targeted sound. */
+void soundPlayerStop(ALSndPlayer *player)
 {
     ALEvent evt;
-    ALSoundState *sState = sndp->sndState;
+    ALSoundState *states = player->sndState;
 
-    evt.type = 1;
-    evt.msg.generic.snd = &sState[sndp->target];
-    func_800C7CDC(&sndp->evtq, &evt, 0);
+    evt.type = AUDIO_EVENT_STOP;
+    evt.msg.generic.snd = &states[player->target];
+    audioEventQueuePost(&player->evtq, &evt, 0);
 }
 
-void func_800BFD90(ALSndPlayer *sndp, short id)
+/* Releases a stopped sound slot id and clears target if it pointed to that slot. */
+void soundPlayerFree(ALSndPlayer *player, short id)
 {
-    ALSoundState *sState = sndp->sndState;
+    ALSoundState *states = player->sndState;
 
-    if ((sState + id)->state == 0) {
-        sState[id].sound = 0;
-        if (id == sndp->target) {
-            sndp->target = -1;
+    if ((states + id)->state == PLAYBACK_STOPPED) {
+        states[id].sound = 0;
+        if (id == player->target) {
+            player->target = NO_SOUND_SLOT;
         }
     }
 }
 
-int func_800BFD70(ALSndPlayer *sndp)
+/* Returns the playback state (PLAYBACK_STOPPED, PLAYBACK_PLAYING or PLAYBACK_RELEASING) of the targeted sound. */
+int soundPlayerGetState(ALSndPlayer *player)
 {
-    ALSoundState *sState = sndp->sndState;
+    ALSoundState *states = player->sndState;
 
-    return (sState + sndp->target)->state;
+    return (states + player->target)->state;
 }

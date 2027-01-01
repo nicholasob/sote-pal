@@ -1,10 +1,13 @@
 #include "boot.h"
 
+/* An empty hook, and a decoder without the Huffman code of boot_main.c, which nothing calls. */
+
+/* Empty hook called at the start of loadMain before copying the main program. */
 void bootHook(void)
 {
 }
 
-/* The caller provides a writable 4 KiB history window immediately before src. */
+/* Decompresses an LZSS stream into out. The caller provides a writable 4 KiB history window immediately before src. */
 unsigned char *decodeLzss(unsigned char *src, unsigned char *out)
 {
     unsigned char *window = src - LZ_WINDOW;

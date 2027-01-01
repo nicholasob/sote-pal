@@ -5,8 +5,8 @@ import struct
 from linked import CallBuffers, guarded_calls
 from resources import RAM
 
-RECORD_PUSH = 0x800756F8        # func_800756F8 (src/human_update.c)
-REMOVE_PUSH = 0x80075750        # func_80075750 (src/human_update.c)
+RECORD_PUSH = 0x800756F8        # func_800756F8 (src/human.c)
+REMOVE_PUSH = 0x80075750        # func_80075750 (src/human.c)
 VEC3_DOT = 0x8000F074           # src/geometry.c
 VEC3_LENGTH = 0x8000F0A4        # src/geometry.c
 VEC3_NORMALIZE = 0x8000F1E0     # src/geometry.c
@@ -20,7 +20,7 @@ ROUTINES = {
 LAST_START = 0x800E28EC         # Prop *D_800E28EC (4 B before D_800E28F0)
 PUSHES = 0x800E28F0             # Vec3 D_800E28F0[5] (60 B)
 AFTER_PUSHES = 0x800E292C       # two 1.0 words beyond the exclusive limit
-PUSH_INDEX = 0x800E2934         # int D_800E2934 (4 B in src/human_update.c)
+PUSH_INDEX = 0x800E2934         # int D_800E2934 (4 B in src/human.c)
 LATE_STATICS = 0x800E2938       # 12 B statics after D_800E2934
 PUSH_COUNT = 5
 

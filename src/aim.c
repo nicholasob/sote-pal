@@ -1,15 +1,19 @@
-#include "target.h"
-#include "distance.h"
+#include "aim.h"
 #include "angles.h"
+#include "boss.h"
+#include "distance.h"
+#include "trace.h"
 #include "transform.h"
-#include "navigation.h"
 
 /*
- * guess: the name, and one object for 0x800049E0..0x80005D77. There is padding in front of
- * func_800049E0 and behind func_80005BA4. Alignment also allows one to begin at func_80004B40.
+ * Aiming: the best target for an actor, the tasks of a boss, and the waypoints that the bosses follow.
+ *
+ * guess: one object for 0x800049E0..0x80005D77. There is padding in front of aimUpdate and behind
+ * waypointFindNearest. Alignment also allows one to begin at pointRayUpdate.
  */
 
-void func_800049E0(Aim *aim, const Mat4 m)
+/* Updates aim distance, direction, and facing toward aim->target from matrix m. */
+void aimUpdate(Aim *aim, const Mat4 m)
 {
     Vec3 position;
     Vec3 offset;
@@ -41,8 +45,8 @@ void func_800049E0(Aim *aim, const Mat4 m)
     }
 }
 
-/* Points the ray from its origin away from point. */
-void func_80004B40(PointRay *away, const Vec3 point)
+/* Computes distance and unit direction from point toward away->ray.origin (flatDistance ignores z). */
+void pointRayUpdate(PointRay *away, const Vec3 point)
 {
     Vec3 offset;
 
@@ -58,15 +62,10 @@ void func_80004B40(PointRay *away, const Vec3 point)
     away->flatDistance = vec3Length(offset);
 }
 
-/*
- * Picks the object that lies nearest to the direction somebody faces.
- * guess: all names here.
- */
-/* guess: a macro, the original stores in this order only when each copy stands on one line. */
-#define COPY3(out, v) (out)[0] = (v)[0]; (out)[1] = (v)[1]; (out)[2] = (v)[2]
+/* Picks the nearest target within range and a facing cone (preferring a locked target). */
 
 /* Nearest object of one kind within range and within the cone given by minFacing. */
-void func_80004BD4(Aim *aim, const Target *viewer, const Vec3 origin, int kind, float range,
+void aimFindOfKind(Aim *aim, const Target *viewer, const Vec3 origin, int kind, float range,
                    float minFacing)
 {
     Vec3 position;
@@ -80,18 +79,18 @@ void func_80004BD4(Aim *aim, const Target *viewer, const Vec3 origin, int kind, 
     int count;
     int i;
 
-    count = func_80026684(kind);
+    count = actorCount(kind);
     best = 0;
     bestDistance = range;
     bestFacing = 1.0f;
     direction[0] = 0.0f;
     direction[1] = 0.0f;
     direction[2] = 0.0f;
-    mat4GetRow3(viewer->matrix, 1, forward);
+    mat4GetRowVec3(viewer->matrix, 1, forward);
     for (i = 0; i < count; i++) {
-        object = func_800266CC(kind, i);
-        if (object != 0 && (object == 0 || !(object->flags & TARGET_IGNORED))) {
-            mat4GetRow3(object->matrix, 3, position);
+        object = actorGet(kind, i);
+        if (object != 0 && (object == 0 || !(object->flags & ACTOR_IGNORED))) {
+            mat4GetRowVec3(object->matrix, 3, position);
             position[2] += object->bottom + (object->top - object->bottom) / 2;
             offset[0] = position[0] - origin[0];
             offset[1] = position[1] - origin[1];
@@ -129,9 +128,9 @@ void func_80004BD4(Aim *aim, const Target *viewer, const Vec3 origin, int kind, 
     aim->direction[2] = direction[2];
 }
 
-/* Tries every kind in a list that ends with 0. */
-void func_80004E28(Aim *aim, const Target *viewer, const Vec3 origin, const int *kinds,
-                   float range, float minFacing)
+/* Finds the nearest (or locked) target across a zero-terminated list of actor kinds. */
+void aimFind(Aim *aim, const Target *viewer, const Vec3 origin, const int *kinds,
+             float range, float minFacing)
 {
     Aim best;
     Aim found;
@@ -139,12 +138,12 @@ void func_80004E28(Aim *aim, const Target *viewer, const Vec3 origin, const int 
     best.target = 0;
     best.distance = range;
     best.facing = 1.0f;
-    vec3Copy(best.direction, viewer->direction);
+    vec3Copy(best.direction, viewer->pose.angles);  /* no direction, but nothing reads it before a target is found */
     best.kind = 0;
     best.locked = aim->locked;
     found.locked = aim->locked;
     while (*kinds != 0) {
-        func_80004BD4(&found, viewer, origin, *kinds, range, minFacing);
+        aimFindOfKind(&found, viewer, origin, *kinds, range, minFacing);
         if (found.target == aim->locked && aim->locked != 0) {
             best.target = found.target;
             best.distance = found.distance;
@@ -178,7 +177,7 @@ void func_80004E28(Aim *aim, const Target *viewer, const Vec3 origin, const int 
 }
 
 /* First object hit by a ray along row 1 of m. offset is relative to m. */
-Target *func_80004FD4(const Mat4 m, const Vec3 offset, float length)
+Target *aimFirstOnRay(const Mat4 m, const Vec3 offset, float length)
 {
     Target *target;
     float distance;
@@ -189,7 +188,7 @@ Target *func_80004FD4(const Mat4 m, const Vec3 offset, float length)
     Vec3 normal;
 
     target = 0;
-    mat4Rotate(moved, offset, m);
+    mat4TransformDirection(moved, offset, m);
     muzzle[0][0] = m[0][0];
     muzzle[0][1] = m[0][1];
     muzzle[0][2] = m[0][2];
@@ -212,18 +211,16 @@ Target *func_80004FD4(const Mat4 m, const Vec3 offset, float length)
     COPY3(ray.direction, muzzle[1]);
     COPY3(ray.origin, muzzle[3]);
     ray.length = length;
-    distance = func_80026940(&ray, hit, normal, &target, 0);
+    distance = actorRaycast(&ray, hit, normal, &target, 0);
     if (distance < 0.0f) {
         target = 0;
     }
     return target;
 }
 
-/* guess: all names below, they come from what the functions do. */
-
 /* Signed angle in degrees from forward to point, in the plane through origin. */
-float func_8000511C(const Vec3 origin, const Vec3 forward, const Vec3 side, const Vec3 normal,
-                    const Vec3 point)
+float planeSignedAngle(const Vec3 origin, const Vec3 forward, const Vec3 side, const Vec3 normal,
+                       const Vec3 point)
 {
     Vec4 plane;
     Vec3 projected;
@@ -231,8 +228,8 @@ float func_8000511C(const Vec3 origin, const Vec3 forward, const Vec3 side, cons
     float angle;                /* at first the length of offset */
     float scale;
 
-    func_80011290(plane, normal, origin);
-    func_800B9A6C(plane, point, projected);
+    planeThroughPoint(plane, normal, origin);
+    planeNearestPoint(plane, point, projected);
     offset[0] = projected[0] - origin[0];
     offset[1] = projected[1] - origin[1];
     offset[2] = projected[2] - origin[2];
@@ -260,14 +257,15 @@ float func_8000511C(const Vec3 origin, const Vec3 forward, const Vec3 side, cons
 }
 
 #define TASK_KINDS 6
-#define LOWEST_PRIORITY -0xFF
 
 typedef int (*TaskHandler)(Boss *boss, const Task *task);
-TaskHandler D_800D1190[TASK_KINDS] = {
-    0, func_8003E990, func_8003EB44, func_8003EB54, func_8003EBB4, func_8003ECBC
+/* Handlers for each boss task kind, indexed by Task.kind. */
+TaskHandler gBossTaskHandlers[TASK_KINDS] = {
+    0, bossTaskTurn, bossTaskUnused, bossTaskChase, bossTaskWhileAlive, bossTaskIdle
 };
 
-void func_800052B4(TaskList *list)
+/* Sorts list->order by descending task priority. */
+void taskListSort(TaskList *list)
 {
     int i, j;
     int priority;
@@ -292,21 +290,22 @@ void func_800052B4(TaskList *list)
     }
 }
 
-void func_8000537C(TaskList *list)
+/* Resets a boss task list, its goal fields, and all task slots. */
+void taskListReset(TaskList *list)
 {
     int i, j;
     Task *task;
 
-    list->mask = 0xFFFF;
+    list->mask = TASK_MASK_ALL;
     list->minPriority = LOWEST_PRIORITY;
     list->total = 0;
     list->limit = 0;
     list->time = 0.0f;
     vec3Set(list->goal, 0, 0, 0);
     vec3Set(list->toGoal, 0, 0, 0);
-    list->goalDistance = 1.0f;
-    list->reach = 0.0f;
-    list->unkEC = 0.0f;
+    list->goalRadius = 1.0f;
+    list->distance = 0.0f;
+    list->flatDistance = 0.0f;
     for (i = 0; i < TASK_COUNT; i++) {
         list->order[i] = i;
         task = &list->tasks[i];
@@ -323,7 +322,7 @@ void func_8000537C(TaskList *list)
 }
 
 /* Calls what is due, in the order of priority, until the limit is used up. */
-void func_8000547C(Boss *boss, TaskList *list, float elapsed)
+void taskListRun(Boss *boss, TaskList *list, float elapsed)
 {
     int i;
     Task *task;
@@ -337,25 +336,25 @@ void func_8000547C(Boss *boss, TaskList *list, float elapsed)
             && (task->flags & list->mask) && task->kind != 0
             && list->time - task->last >= task->interval) {
             if (task->kind < TASK_KINDS) {
-                handler = D_800D1190[task->kind];
+                handler = gBossTaskHandlers[task->kind];
                 list->total += handler(boss, task);
             }
             task->last = list->time;
         }
     }
-    func_800052B4(list);
+    taskListSort(list);
 }
 
 #define FAR_AWAY 100000.0f
 
 /* Builds the waypoints from plain tables of positions and links. */
-void func_800055D8(Waypoint *points, const Vec3 *positions, const int links[][LINK_COUNT],
+void waypointBuild(Waypoint *points, const Vec3 *positions, const int links[][LINK_COUNT],
                    int count)
 {
     int i, j;
     int link;
     Vec3 offset;
-    float distance;             /* guess: the name, as in the same step of func_8004011C */
+    float distance;             /* guess: a local, as in the same step of waypointsFromLevel */
 
     for (i = 0; i < count; i++) {
         vec3Copy(points[i].position, positions[i]);
@@ -365,7 +364,7 @@ void func_800055D8(Waypoint *points, const Vec3 *positions, const int links[][LI
                 points[i].flags[j] = 0;
                 if (link < 0) {
                     link = -link;
-                    MARK_NEGATIVE(points[i].flags[j]);
+                    MARK_JUMP(points[i].flags[j]);
                 }
                 points[i].links[j] = link;
                 vec3Subtract(offset, positions[i], positions[link]);
@@ -378,8 +377,9 @@ void func_800055D8(Waypoint *points, const Vec3 *positions, const int links[][LI
     }
 }
 
-/* Next waypoint on the shortest way from start to goal, or start if there is none. */
-int func_80005724(const Waypoint *points, Step *steps, int *flag, int count, int start, int goal)
+/* Next waypoint on the shortest way from start to goal, or start if it is the goal or a point without links comes up.
+ * If the goal cannot be reached although all points have links, the loop does not end. */
+int waypointFindNext(const Waypoint *points, Step *steps, int *flag, int count, int start, int goal)
 {
     int i;
     int current;
@@ -446,7 +446,7 @@ int func_80005724(const Waypoint *points, Step *steps, int *flag, int count, int
 }
 
 /* Fills out with the eight nearest waypoints, the nearest first. */
-int func_80005BA4(const Waypoint *points, int count, const Vec3 position, Area *unused, Nearest *out)
+int waypointFindNearest(const Waypoint *points, int count, const Vec3 position, Area *unused, Nearest *out)
 {
     int i, j, k;
     float distance;
@@ -468,7 +468,7 @@ int func_80005BA4(const Waypoint *points, int count, const Vec3 position, Area *
                 }
                 out->distances[j] = distance;
                 out->indices[j] = i;
-                j = 100;
+                j = 100;        /* stop scanning after insertion */
             }
         }
         i++;

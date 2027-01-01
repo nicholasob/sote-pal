@@ -62,7 +62,7 @@ def exercise(results, sections):
         if got != want:
             raise ValueError(f"action example {label}: got {got}, expected {want}")
 
-    # Verify relocated initializer pointers in rail_player.c and train_troop.c .data.
+    # Verify relocated initializer pointers in rail_player.c and train_trooper.c .data.
     expect(RAIL_STATE, "fII", 0.0, RAIL_ACTIONS, RAIL_ACTIONS)
     expect(TROOP_TABLES, "4I", *TROOP_ROWS)
     rail_table_copy = bytes(vm.mem_read(RAIL_ACTIONS - RAM, 27 * ACTION_SIZE))

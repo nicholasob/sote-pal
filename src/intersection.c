@@ -1,42 +1,39 @@
 #include "distance.h"
-#include "collision.h"
+#include "numbers.h"
+#include "trace.h"
+#include "transform.h"
 
 /*
- * guess: the name, and one object for 0x80001E40..0x800049DB. The padding behind func_800046F0
- * ends it. Alignment also allows objects to begin at func_80004340 and at func_800046F0.
+ * Where a ray or a sphere meets triangles, polygons, meshes, nodes and cylinders.
+ *
+ * guess: one object for 0x80001E40..0x800049DB. The padding behind rayHitCylinder ends it. Alignment
+ * also allows objects to begin at nodeTestRayMeshes and at rayHitCylinder.
  */
 
-int D_800D1180 = 0;            /* guess: rays also hit the back of a triangle */
-int D_800D1184 = 1;            /* guess: spheres also touch the back of a triangle */
-short D_800D1188 = 0;          /* number of points in D_800EFD60 */
-int D_800D118C = 0;            /* guess: record the points found for debugging */
+int gRaysHitBacks = 0;         /* rays also hit the back of a triangle */
+int gSpheresHitBacks = 1;      /* spheres also touch the back of a triangle */
+short gContactPointCount = 0;
+int gRecordContacts = 0;       /* guess: for debugging. sphereTestTriangle then notes its points */
 
 /* Scratch shared by the tests below. */
-float D_800EFD00;
-Vec3 D_800EFD08;
-Vec3 D_800EFD18;
-float D_800EFD24;
-float D_800EFD28;
-float D_800EFD2C;
-Ray D_800EFD30;
-Vec3 D_800EFD50;
-short D_800EFD5C;
-short D_800EFD5E;
+float gHitDistance;             /* ray distance or squared distance from sphere center */
+Vec3 gHitPoint;                 /* closest hit or contact point found by the current test */
+Vec3 gHitNormal;                /* surface normal at the hit point, set by ray tests only */
+float gHitHeight;               /* surface height found by the current height query, or -600 if none */
+float gSphereRadiusSquared;     /* squared search radius for the current sphere test */
+float gSphereRadius;            /* search radius for the current sphere test */
+Ray gTestRay;                   /* active ray for the current raycast query */
+Vec3 gTestPoint;                /* query point for height tests or sphere center for sphere tests */
+short gTestKind;                /* active collision test kind: TEST_HEIGHT, TEST_RAY, or TEST_SPHERE */
+short gHeightMode;              /* active height selection mode: HEIGHT_* */
 
 /* guess: the live extent. The test stops at 63 even if more was reserved. */
 #define MAX_CONTACT_POINTS 63
-Vec3 D_800EFD60[MAX_CONTACT_POINTS];
-
-#define ABS(x) ((x) < 0.0f ? -(x) : (x))
-
-#define DISTANCE_SQUARED(a, b) \
-    (((a)[0] - (b)[0]) * ((a)[0] - (b)[0]) + \
-     ((a)[1] - (b)[1]) * ((a)[1] - (b)[1]) + \
-     ((a)[2] - (b)[2]) * ((a)[2] - (b)[2]))
+Vec3 gContactPoints[MAX_CONTACT_POINTS];    /* noted while gRecordContacts is set, some lie outside the sphere */
 
 /* Tells whether a point in the plane of a triangle lies within it. The edges run a to b, b to c and c to a. */
-int func_80001E40(const Vec3 point, const Vec3 a, const Vec3 b, const Vec3 c,
-                  const Vec3 ab, const Vec3 bc, const Vec3 ca)
+int triangleContainsPoint(const Vec3 point, const Vec3 a, const Vec3 b, const Vec3 c,
+                          const Vec3 ab, const Vec3 bc, const Vec3 ca)
 {
     Vec3 toA, toB, toC;
     Vec3 crossA, crossB, crossC;
@@ -88,7 +85,7 @@ int func_80001E40(const Vec3 point, const Vec3 a, const Vec3 b, const Vec3 c,
             return 1;
         }
     } else {
-        /* The point lies on the line through a and b. */
+        /* Treat a small cross product as a point on the line through a and b. */
         x = ABS(crossB[0]);
         y = ABS(crossB[1]);
         z = ABS(crossB[2]);
@@ -119,24 +116,25 @@ int func_80001E40(const Vec3 point, const Vec3 a, const Vec3 b, const Vec3 c,
     return 0;
 }
 
-/* Nearest point of a triangle to center, kept if it is within the radius and nearer than the last one. */
-void func_80002208(const Vec4 plane, const Vec3 a, const Vec3 b, const Vec3 c, const Vec3 center)
+/* The point of a triangle that is nearest to center, kept if no point before was nearer. Only triangles whose plane is
+ * within the radius count. */
+void sphereTestTriangle(const Vec4 plane, const Vec3 a, const Vec3 b, const Vec3 c, const Vec3 center)
 {
     Vec3 ab, bc, ca;
     Vec3 toCenter;
     Vec3 nearest;
-    float distance, other;
+    float distanceSquared, otherSquared;
 
     toCenter[0] = center[0] - a[0];
     toCenter[1] = center[1] - a[1];
     toCenter[2] = center[2] - a[2];
-    if (toCenter[0] * plane[0] + toCenter[1] * plane[1] + toCenter[2] * plane[2] < 0.0f && D_800D1184 == 0) {
+    if (toCenter[0] * plane[0] + toCenter[1] * plane[1] + toCenter[2] * plane[2] < 0.0f && gSpheresHitBacks == 0) {
         return;
     }
 
-    func_800B9A6C(plane, center, nearest);
-    distance = DISTANCE_SQUARED(center, nearest);
-    if (distance <= D_800EFD28) {
+    planeNearestPoint(plane, center, nearest);
+    distanceSquared = DISTANCE_SQUARED(center, nearest);
+    if (distanceSquared <= gSphereRadiusSquared) {
         ab[0] = b[0] - a[0];
         ab[1] = b[1] - a[1];
         ab[2] = b[2] - a[2];
@@ -146,49 +144,51 @@ void func_80002208(const Vec4 plane, const Vec3 a, const Vec3 b, const Vec3 c, c
         ca[0] = a[0] - c[0];
         ca[1] = a[1] - c[1];
         ca[2] = a[2] - c[2];
-        if (!func_80001E40(nearest, a, b, c, ab, bc, ca)) {
+        if (!triangleContainsPoint(nearest, a, b, c, ab, bc, ca)) {
             /* Each edge is replaced by its point nearest to the plane point. */
-            func_800B9AF4(nearest, a, b, ab);
-            func_800B9AF4(nearest, b, c, bc);
-            func_800B9AF4(nearest, c, a, ca);
+            segmentNearestPoint(nearest, a, b, ab);
+            segmentNearestPoint(nearest, b, c, bc);
+            segmentNearestPoint(nearest, c, a, ca);
 
-            distance = DISTANCE_SQUARED(center, ab);
+            distanceSquared = DISTANCE_SQUARED(center, ab);
             nearest[0] = ab[0];
             nearest[1] = ab[1];
             nearest[2] = ab[2];
-            other = DISTANCE_SQUARED(center, bc);
-            if (other < distance) {
-                distance = other;
+            otherSquared = DISTANCE_SQUARED(center, bc);
+            if (otherSquared < distanceSquared) {
+                distanceSquared = otherSquared;
                 nearest[0] = bc[0];
                 nearest[1] = bc[1];
                 nearest[2] = bc[2];
             }
-            other = DISTANCE_SQUARED(center, ca);
-            if (other < distance) {
-                distance = other;
+            otherSquared = DISTANCE_SQUARED(center, ca);
+            if (otherSquared < distanceSquared) {
+                distanceSquared = otherSquared;
                 nearest[0] = ca[0];
                 nearest[1] = ca[1];
                 nearest[2] = ca[2];
             }
         }
 
-        if (D_800D118C != 0 && D_800D1188 < MAX_CONTACT_POINTS) {
-            D_800EFD60[D_800D1188][0] = nearest[0];
-            D_800EFD60[D_800D1188][1] = nearest[1];
-            D_800EFD60[D_800D1188][2] = nearest[2];
-            D_800D1188++;
+        /* Record the candidate even if the nearest edge lies outside the sphere. */
+        if (gRecordContacts != 0 && gContactPointCount < MAX_CONTACT_POINTS) {
+            gContactPoints[gContactPointCount][0] = nearest[0];
+            gContactPoints[gContactPointCount][1] = nearest[1];
+            gContactPoints[gContactPointCount][2] = nearest[2];
+            gContactPointCount++;
         }
-        if (distance <= D_800EFD00) {
-            D_800EFD00 = distance;
-            D_800EFD08[0] = nearest[0];
-            D_800EFD08[1] = nearest[1];
-            D_800EFD08[2] = nearest[2];
+        if (distanceSquared <= gHitDistance) {
+            gHitDistance = distanceSquared;
+            gHitPoint[0] = nearest[0];
+            gHitPoint[1] = nearest[1];
+            gHitPoint[2] = nearest[2];
         }
     }
 }
 
-/* Tells whether a sphere around center touches a box. The box is minimum, then maximum. */
-int func_80002608(float bounds[2][3], const Vec3 center, float radius)
+/* Whether a sphere may touch a box, given as minimum and maximum. Each axis is tested alone, so close to a corner this
+ * says yes too early. */
+int sphereMayTouchBox(float bounds[2][3], const Vec3 center, float radius)
 {
     if (center[0] > bounds[1][0] + radius) {
         return 0;
@@ -212,7 +212,7 @@ int func_80002608(float bounds[2][3], const Vec3 center, float radius)
 }
 
 /* Distance along the ray to a plane, or -1. */
-float func_800026E4(const Vec4 plane, const Ray *ray, Vec3 hit)
+float rayHitPlane(const Vec4 plane, const Ray *ray, Vec3 hit)
 {
     float originDot, directionDot;
     float distance;
@@ -239,7 +239,7 @@ float func_800026E4(const Vec4 plane, const Ray *ray, Vec3 hit)
 }
 
 /* Where the ray meets a triangle, kept if it is nearer than the last one. */
-void func_80002830(const Vec4 plane, const Vec3 a, const Vec3 b, const Vec3 c, const Ray *ray)
+void rayTestTriangle(const Vec4 plane, const Vec3 a, const Vec3 b, const Vec3 c, const Ray *ray)
 {
     Vec3 ab, bc, ca;
     Vec3 hit;
@@ -247,15 +247,15 @@ void func_80002830(const Vec4 plane, const Vec3 a, const Vec3 b, const Vec3 c, c
     float distance;
     float *out;
 
-    if (D_800D1180 == 0 &&
+    if (gRaysHitBacks == 0 &&
         ray->direction[0] * plane[0] + ray->direction[1] * plane[1] + ray->direction[2] * plane[2] > 0.0f) {
         return;
     }
-    distance = func_800026E4(plane, ray, hit);
+    distance = rayHitPlane(plane, ray, hit);
     if (distance < 0.0f) {
         return;
     }
-    if (distance < D_800EFD00) {
+    if (distance < gHitDistance) {
         ab[0] = b[0] - a[0];
         ab[1] = b[1] - a[1];
         ab[2] = b[2] - a[2];
@@ -265,24 +265,24 @@ void func_80002830(const Vec4 plane, const Vec3 a, const Vec3 b, const Vec3 c, c
         ca[0] = a[0] - c[0];
         ca[1] = a[1] - c[1];
         ca[2] = a[2] - c[2];
-        inside = func_80001E40(hit, a, b, c, ab, bc, ca);
+        inside = triangleContainsPoint(hit, a, b, c, ab, bc, ca);
         if (inside) {
-            D_800EFD00 = distance;
-            out = D_800EFD08;
+            gHitDistance = distance;
+            out = gHitPoint;
             out[0] = hit[0];
             out[1] = hit[1];
             out[2] = hit[2];
         } else {
             return;
         }
-        out = D_800EFD18;
+        out = gHitNormal;
         out[0] = plane[0];
         out[1] = plane[1];
         out[2] = plane[2];
     }
 }
 
-/* guess: the arrangement of the vertices handed to the functions here */
+/* Triangle strips alternate the first two windings. Quads split along the diagonal from 1 to 3. */
 #define WINDING_NORMAL 0
 #define WINDING_REVERSED 1
 #define WINDING_QUAD 2          /* four vertices, two triangles */
@@ -290,25 +290,25 @@ void func_80002830(const Vec4 plane, const Vec3 a, const Vec3 b, const Vec3 c, c
 #define DIFFERENCE(a, b) ((a) < (b) ? -((a) - (b)) : (a) - (b))
 #define IS_UPRIGHT(plane) ((plane)[2] < 0.001f && (plane)[2] > -0.001f)
 
-/* 0: the last, 1: the lowest above the point, 2: the highest below it, 3: the nearest */
+/* Updates gHitHeight according to gHeightMode (HEIGHT_*). */
 #define KEEP_HEIGHT(height) \
-    switch (D_800EFD5E) { \
-    case 0: \
-        D_800EFD24 = height; \
+    switch (gHeightMode) { \
+    case HEIGHT_ANY: \
+        gHitHeight = height; \
         break; \
-    case 1: \
-        if (height > D_800EFD50[2] && height < D_800EFD24) { \
-            D_800EFD24 = height; \
+    case HEIGHT_ABOVE: \
+        if (height > gTestPoint[2] && height < gHitHeight) { \
+            gHitHeight = height; \
         } \
         break; \
-    case 2: \
-        if (height < D_800EFD50[2] && height > D_800EFD24) { \
-            D_800EFD24 = height; \
+    case HEIGHT_BELOW: \
+        if (height < gTestPoint[2] && height > gHitHeight) { \
+            gHitHeight = height; \
         } \
         break; \
-    case 3: \
-        if (DIFFERENCE(height, D_800EFD50[2]) < DIFFERENCE(D_800EFD24, D_800EFD50[2])) { \
-            D_800EFD24 = height; \
+    case HEIGHT_NEAREST: \
+        if (DIFFERENCE(height, gTestPoint[2]) < DIFFERENCE(gHitHeight, gTestPoint[2])) { \
+            gHitHeight = height; \
         } \
         break; \
     }
@@ -316,181 +316,178 @@ void func_80002830(const Vec4 plane, const Vec3 a, const Vec3 b, const Vec3 c, c
 #define VERTEX(i) vertices[indices[i]]
 
 /* Height of a triangle or quad above or below the point */
-void func_80002A0C(const Vec3 *vertices, short winding)
+void polygonTestHeight(const Vec3 *vertices, short winding)
 {
     float height;
     Vec4 plane;
     int inside;
 
     if (winding == WINDING_QUAD) {
-        inside = func_800B9FA8(D_800EFD50, vertices[0], vertices[1], vertices[2], vertices[3]);
+        inside = pointInQuadXY(gTestPoint, vertices[0], vertices[1], vertices[2], vertices[3]);
     } else {
-        inside = func_800B9D4C(D_800EFD50, vertices[0], vertices[1], vertices[2]);
+        inside = pointInTriangleXY(gTestPoint, vertices[0], vertices[1], vertices[2]);
     }
     if (inside) {
         if (winding == WINDING_QUAD) {
-            func_800111BC(plane, vertices[0], vertices[1], vertices[3]);
+            planeFromPoints(plane, vertices[0], vertices[1], vertices[3]);
             if (IS_UPRIGHT(plane)) {
-                func_800111BC(plane, vertices[1], vertices[2], vertices[3]);
+                planeFromPoints(plane, vertices[1], vertices[2], vertices[3]);
             }
         } else if (winding == WINDING_REVERSED) {
-            func_800111BC(plane, vertices[0], vertices[2], vertices[1]);
+            planeFromPoints(plane, vertices[0], vertices[2], vertices[1]);
         } else {
-            func_800111BC(plane, vertices[0], vertices[1], vertices[2]);
+            planeFromPoints(plane, vertices[0], vertices[1], vertices[2]);
         }
         if (IS_UPRIGHT(plane)) {
             return;
         }
-        height = func_800B9CE8(plane, D_800EFD50);
+        height = planeHeightAt(plane, gTestPoint);
         KEEP_HEIGHT(height);
     }
 }
 
-void func_80002C94(const Vec3 *vertices, short winding)
+void polygonTestSphere(const Vec3 *vertices, short winding)
 {
     Vec4 plane;
 
     if (winding == WINDING_QUAD) {
-        func_800111BC(plane, vertices[0], vertices[1], vertices[3]);
-        func_80002208(plane, vertices[0], vertices[1], vertices[3], D_800EFD50);
-        func_800111BC(plane, vertices[1], vertices[2], vertices[3]);
-        func_80002208(plane, vertices[1], vertices[2], vertices[3], D_800EFD50);
+        planeFromPoints(plane, vertices[0], vertices[1], vertices[3]);
+        sphereTestTriangle(plane, vertices[0], vertices[1], vertices[3], gTestPoint);
+        planeFromPoints(plane, vertices[1], vertices[2], vertices[3]);
+        sphereTestTriangle(plane, vertices[1], vertices[2], vertices[3], gTestPoint);
     } else if (winding == WINDING_REVERSED) {
-        func_800111BC(plane, vertices[0], vertices[2], vertices[1]);
-        func_80002208(plane, vertices[0], vertices[2], vertices[1], D_800EFD50);
+        planeFromPoints(plane, vertices[0], vertices[2], vertices[1]);
+        sphereTestTriangle(plane, vertices[0], vertices[2], vertices[1], gTestPoint);
     } else {
-        func_800111BC(plane, vertices[0], vertices[1], vertices[2]);
-        func_80002208(plane, vertices[0], vertices[1], vertices[2], D_800EFD50);
+        planeFromPoints(plane, vertices[0], vertices[1], vertices[2]);
+        sphereTestTriangle(plane, vertices[0], vertices[1], vertices[2], gTestPoint);
     }
 }
 
-void func_80002DF8(const Vec3 *vertices, short winding)
+void polygonTestRay(const Vec3 *vertices, short winding)
 {
     Vec4 plane;
 
     if (winding == WINDING_QUAD) {
-        func_800111BC(plane, vertices[0], vertices[1], vertices[3]);
-        func_80002830(plane, vertices[0], vertices[1], vertices[3], &D_800EFD30);
-        func_800111BC(plane, vertices[1], vertices[2], vertices[3]);
-        func_80002830(plane, vertices[1], vertices[2], vertices[3], &D_800EFD30);
+        planeFromPoints(plane, vertices[0], vertices[1], vertices[3]);
+        rayTestTriangle(plane, vertices[0], vertices[1], vertices[3], &gTestRay);
+        planeFromPoints(plane, vertices[1], vertices[2], vertices[3]);
+        rayTestTriangle(plane, vertices[1], vertices[2], vertices[3], &gTestRay);
     } else if (winding == WINDING_REVERSED) {
-        func_800111BC(plane, vertices[0], vertices[2], vertices[1]);
-        func_80002830(plane, vertices[0], vertices[2], vertices[1], &D_800EFD30);
+        planeFromPoints(plane, vertices[0], vertices[2], vertices[1]);
+        rayTestTriangle(plane, vertices[0], vertices[2], vertices[1], &gTestRay);
     } else {
-        func_800111BC(plane, vertices[0], vertices[1], vertices[2]);
-        func_80002830(plane, vertices[0], vertices[1], vertices[2], &D_800EFD30);
+        planeFromPoints(plane, vertices[0], vertices[1], vertices[2]);
+        rayTestTriangle(plane, vertices[0], vertices[1], vertices[2], &gTestRay);
     }
 }
 
-/* The same three with indexed vertices */
-void func_80002F5C(const Vec3 *vertices, short winding, const unsigned short *indices)
+/* Indexed versions use the same winding and diagonal. */
+void polygonTestHeightIndexed(const Vec3 *vertices, short winding, const unsigned short *indices)
 {
     float height;
     Vec4 plane;
     int inside;
 
     if (winding == WINDING_QUAD) {
-        inside = func_800B9FA8(D_800EFD50, VERTEX(0), VERTEX(1), VERTEX(2), VERTEX(3));
+        inside = pointInQuadXY(gTestPoint, VERTEX(0), VERTEX(1), VERTEX(2), VERTEX(3));
     } else {
-        inside = func_800B9D4C(D_800EFD50, VERTEX(0), VERTEX(1), VERTEX(2));
+        inside = pointInTriangleXY(gTestPoint, VERTEX(0), VERTEX(1), VERTEX(2));
     }
     if (inside) {
         if (winding == WINDING_QUAD) {
-            func_800111BC(plane, VERTEX(0), VERTEX(1), VERTEX(3));
+            planeFromPoints(plane, VERTEX(0), VERTEX(1), VERTEX(3));
             if (IS_UPRIGHT(plane)) {
-                func_800111BC(plane, VERTEX(1), VERTEX(2), VERTEX(3));
+                planeFromPoints(plane, VERTEX(1), VERTEX(2), VERTEX(3));
             }
         } else if (winding == WINDING_REVERSED) {
-            func_800111BC(plane, VERTEX(0), VERTEX(2), VERTEX(1));
+            planeFromPoints(plane, VERTEX(0), VERTEX(2), VERTEX(1));
         } else {
-            func_800111BC(plane, VERTEX(0), VERTEX(1), VERTEX(2));
+            planeFromPoints(plane, VERTEX(0), VERTEX(1), VERTEX(2));
         }
         if (IS_UPRIGHT(plane)) {
             return;
         }
-        height = func_800B9CE8(plane, D_800EFD50);
+        height = planeHeightAt(plane, gTestPoint);
         KEEP_HEIGHT(height);
     }
 }
 
-void func_80003328(const Vec3 *vertices, short winding, const unsigned short *indices)
+void polygonTestSphereIndexed(const Vec3 *vertices, short winding, const unsigned short *indices)
 {
     Vec4 plane;
 
     if (winding == WINDING_QUAD) {
-        func_800111BC(plane, VERTEX(0), VERTEX(1), VERTEX(3));
-        func_80002208(plane, VERTEX(0), VERTEX(1), VERTEX(3), D_800EFD50);
-        func_800111BC(plane, VERTEX(1), VERTEX(2), VERTEX(3));
-        func_80002208(plane, VERTEX(1), VERTEX(2), VERTEX(3), D_800EFD50);
+        planeFromPoints(plane, VERTEX(0), VERTEX(1), VERTEX(3));
+        sphereTestTriangle(plane, VERTEX(0), VERTEX(1), VERTEX(3), gTestPoint);
+        planeFromPoints(plane, VERTEX(1), VERTEX(2), VERTEX(3));
+        sphereTestTriangle(plane, VERTEX(1), VERTEX(2), VERTEX(3), gTestPoint);
     } else if (winding == WINDING_REVERSED) {
-        func_800111BC(plane, VERTEX(0), VERTEX(2), VERTEX(1));
-        func_80002208(plane, VERTEX(0), VERTEX(2), VERTEX(1), D_800EFD50);
+        planeFromPoints(plane, VERTEX(0), VERTEX(2), VERTEX(1));
+        sphereTestTriangle(plane, VERTEX(0), VERTEX(2), VERTEX(1), gTestPoint);
     } else {
-        func_800111BC(plane, VERTEX(0), VERTEX(1), VERTEX(2));
-        func_80002208(plane, VERTEX(0), VERTEX(1), VERTEX(2), D_800EFD50);
+        planeFromPoints(plane, VERTEX(0), VERTEX(1), VERTEX(2));
+        sphereTestTriangle(plane, VERTEX(0), VERTEX(1), VERTEX(2), gTestPoint);
     }
 }
 
-void func_800035FC(const Vec3 *vertices, short winding, const unsigned short *indices)
+void polygonTestRayIndexed(const Vec3 *vertices, short winding, const unsigned short *indices)
 {
     Vec4 plane;
 
     if (winding == WINDING_QUAD) {
-        func_800111BC(plane, VERTEX(0), VERTEX(1), VERTEX(3));
-        func_80002830(plane, VERTEX(0), VERTEX(1), VERTEX(3), &D_800EFD30);
-        func_800111BC(plane, VERTEX(1), VERTEX(2), VERTEX(3));
-        func_80002830(plane, VERTEX(1), VERTEX(2), VERTEX(3), &D_800EFD30);
+        planeFromPoints(plane, VERTEX(0), VERTEX(1), VERTEX(3));
+        rayTestTriangle(plane, VERTEX(0), VERTEX(1), VERTEX(3), &gTestRay);
+        planeFromPoints(plane, VERTEX(1), VERTEX(2), VERTEX(3));
+        rayTestTriangle(plane, VERTEX(1), VERTEX(2), VERTEX(3), &gTestRay);
     } else if (winding == WINDING_REVERSED) {
-        func_800111BC(plane, VERTEX(0), VERTEX(2), VERTEX(1));
-        func_80002830(plane, VERTEX(0), VERTEX(2), VERTEX(1), &D_800EFD30);
+        planeFromPoints(plane, VERTEX(0), VERTEX(2), VERTEX(1));
+        rayTestTriangle(plane, VERTEX(0), VERTEX(2), VERTEX(1), &gTestRay);
     } else {
-        func_800111BC(plane, VERTEX(0), VERTEX(1), VERTEX(2));
-        func_80002830(plane, VERTEX(0), VERTEX(1), VERTEX(2), &D_800EFD30);
+        planeFromPoints(plane, VERTEX(0), VERTEX(1), VERTEX(2));
+        rayTestTriangle(plane, VERTEX(0), VERTEX(1), VERTEX(2), &gTestRay);
     }
 }
 
-void func_800038D0(const Vec3 *vertices, short winding, const unsigned short *indices)
+/* Dispatches a triangle or quad to the active height, ray, or sphere test. */
+void polygonTest(const Vec3 *vertices, short winding, const unsigned short *indices)
 {
     if (indices == 0) {
-        switch (D_800EFD5C) {
+        switch (gTestKind) {
         case TEST_HEIGHT:
-            func_80002A0C(vertices, winding);
+            polygonTestHeight(vertices, winding);
             break;
         case TEST_RAY:
-            func_80002DF8(vertices, winding);
+            polygonTestRay(vertices, winding);
             break;
         case TEST_SPHERE:
-            func_80002C94(vertices, winding);
+            polygonTestSphere(vertices, winding);
             break;
         }
     } else {
-        switch (D_800EFD5C) {
+        switch (gTestKind) {
         case TEST_HEIGHT:
-            func_80002F5C(vertices, winding, indices);
+            polygonTestHeightIndexed(vertices, winding, indices);
             break;
         case TEST_RAY:
-            func_800035FC(vertices, winding, indices);
+            polygonTestRayIndexed(vertices, winding, indices);
             break;
         case TEST_SPHERE:
-            func_80003328(vertices, winding, indices);
+            polygonTestSphereIndexed(vertices, winding, indices);
             break;
         }
     }
 }
 
 /*
- * Walks a node tree and hands every triangle to func_800038D0. Which test is made there and
- * where its result goes is set in the globals below.
- * guess: all names here, the meaning of the globals comes from the functions here.
+ * Walks a node tree and hands every triangle to polygonTest. Which test is made there and
+ * where its result goes is set in the globals above.
  */
-#define NODE_MESHES 0x3064
-#define NODE_CHILDREN 0x4000
 
-float sqrtf(float x);
+#define HEIGHT_SEARCH_DONE (gHitHeight > -200.0f && gHeightMode == HEIGHT_ANY)
 
-#define HEIGHT_FOUND (D_800EFD24 > -200.0f && D_800EFD5E == 0)
-
-float func_800039A8(const Mesh *mesh)
+/* Runs the active collision test on every triangle and quad in a mesh. */
+float meshTest(const Mesh *mesh)
 {
     Vec3 *vertices;
     unsigned short *indices;
@@ -500,36 +497,36 @@ float func_800039A8(const Mesh *mesh)
     int *lengths;
     short winding;
 
-    type = func_80011538(mesh);
-    count = func_80011530(mesh);
-    func_80011548(mesh, 0, (void **)&vertices, &indices);
+    type = meshGetPrimitiveType(mesh);
+    count = meshGetPrimitiveCount(mesh);
+    meshGetVertices(mesh, 0, (void **)&vertices, &indices);
 
     if (vertices != 0) {
         if (indices != 0) {
             index = 0;
             switch (type) {
-            case 5:
-            case 7:
-                lengths = func_80011540(mesh);
+            case MESH_STRIPS:
+            case MESH_STRIPS_7:
+                lengths = meshGetStripLengths(mesh);
                 for (i = 0; i < count; i++) {
-                    winding = 0;
+                    winding = WINDING_NORMAL;
                     for (j = 0; j < lengths[i] - 2; j++) {
-                        func_800038D0(vertices, winding, &indices[index]);
+                        polygonTest(vertices, winding, &indices[index]);
                         winding = 1 - winding;
                         index++;
                     }
                     index += 2;
                 }
                 break;
-            case 4:
+            case MESH_QUADS:
                 for (i = 0; i < count; i++) {
-                    func_800038D0(vertices, 2, &indices[index]);
+                    polygonTest(vertices, WINDING_QUAD, &indices[index]);
                     index += 4;
                 }
                 break;
-            case 3:
+            case MESH_TRIANGLES:
                 for (i = 0; i < count; i++) {
-                    func_800038D0(vertices, 0, &indices[index]);
+                    polygonTest(vertices, WINDING_NORMAL, &indices[index]);
                     index += 3;
                 }
                 break;
@@ -537,28 +534,28 @@ float func_800039A8(const Mesh *mesh)
         } else {
             index = 0;
             switch (type) {
-            case 5:
-            case 7:
-                lengths = func_80011540(mesh);
+            case MESH_STRIPS:
+            case MESH_STRIPS_7:
+                lengths = meshGetStripLengths(mesh);
                 for (i = 0; i < count; i++) {
-                    winding = 0;
+                    winding = WINDING_NORMAL;
                     for (j = 0; j < lengths[i] - 2; j++) {
-                        func_800038D0(&vertices[index], winding, 0);
+                        polygonTest(&vertices[index], winding, 0);
                         winding = 1 - winding;
                         index++;
                     }
                     index += 2;
                 }
                 break;
-            case 4:
+            case MESH_QUADS:
                 for (i = 0; i < count; i++) {
-                    func_800038D0(&vertices[index], 2, 0);
+                    polygonTest(&vertices[index], WINDING_QUAD, 0);
                     index += 4;
                 }
                 break;
-            case 3:
+            case MESH_TRIANGLES:
                 for (i = 0; i < count; i++) {
-                    func_800038D0(&vertices[index], 0, 0);
+                    polygonTest(&vertices[index], WINDING_NORMAL, 0);
                     index += 3;
                 }
                 break;
@@ -568,14 +565,15 @@ float func_800039A8(const Mesh *mesh)
     return 0.0f;
 }
 
-void func_80003C88(const Node *node)
+/* Tests the height in the meshes of a node. With HEIGHT_ANY it stops after the first mesh that was hit. */
+void nodeTestHeightMeshes(const Node *node)
 {
     int count;
     int i;
     int done;
 
     if (node != 0) {
-        count = func_800115A8(node);
+        count = nodeCountMeshes(node);
         i = 0;
         done = 0;
         while (!done) {
@@ -585,25 +583,26 @@ void func_80003C88(const Node *node)
             done = 1;
             continue;
 next:       /* guess: the jump, written as if and else the saved registers come out in another order */
-            func_800039A8(func_800115B0(node, i));
+            meshTest(nodeGetMesh(node, i));
             i++;
-            if (HEIGHT_FOUND) {
+            if (HEIGHT_SEARCH_DONE) {
                 done = 1;
             }
         }
     }
 }
 
-void func_80003D5C(const Node *node)
+/* Recursively walks a node tree for the active height query. */
+void nodeTestHeight(const Node *node)
 {
     int i;
 
-    if (func_800114F8(node) == NODE_MESHES) {
-        func_80003C88(node);
-    } else if (func_800114F8(node) & NODE_CHILDREN) {
-        for (i = 0; i < func_80011500(node); i++) {
-            func_80003D5C(func_80011508(node, i));
-            if (HEIGHT_FOUND) {
+    if (nodeGetType(node) == NODE_MESHES) {
+        nodeTestHeightMeshes(node);
+    } else if (nodeGetType(node) & NODE_CHILDREN) {
+        for (i = 0; i < nodeCountChildren(node); i++) {
+            nodeTestHeight(nodeGetChild(node, i));
+            if (HEIGHT_SEARCH_DONE) {
                 i++;
                 break;
             }
@@ -611,22 +610,23 @@ void func_80003D5C(const Node *node)
     }
 }
 
-/* Height of the surface at point, or -600. */
-float func_80003E40(const Node *node, const Vec3 point, short findAll)
+/* Height of the surface at point, or -600. mode is one of HEIGHT_*. */
+float nodeGetHeight(const Node *node, const Vec3 point, short mode)
 {
-    D_800EFD24 = -600.0f;
-    D_800EFD50[0] = point[0];
-    D_800EFD50[1] = point[1];
-    D_800EFD50[2] = point[2];
-    D_800EFD5C = TEST_HEIGHT;
-    D_800EFD5E = findAll;
+    gHitHeight = -600.0f;
+    gTestPoint[0] = point[0];
+    gTestPoint[1] = point[1];
+    gTestPoint[2] = point[2];
+    gTestKind = TEST_HEIGHT;
+    gHeightMode = mode;
     if (node != 0) {
-        func_80003D5C(node);
+        nodeTestHeight(node);
     }
-    return D_800EFD24;
+    return gHitHeight;
 }
 
-void func_80003EAC(const Node *node)
+/* Tests those meshes of a node that may touch the sphere according to their bounding boxes. */
+void nodeTestSphereMeshes(const Node *node)
 {
     int count;
     int i;
@@ -636,34 +636,35 @@ void func_80003EAC(const Node *node)
     float bounds[2][3];
 
     if (node != 0) {
-        center = D_800EFD50;
-        count = func_800115A8(node);
+        center = gTestPoint;
+        count = nodeCountMeshes(node);
         for (i = 0; i < count; i++) {
-            mesh = func_800115B0(node, i);
-            func_80011574(mesh, bounds);
-            touches = func_80002608(bounds, center, D_800EFD2C);
+            mesh = nodeGetMesh(node, i);
+            meshGetBounds(mesh, bounds);
+            touches = sphereMayTouchBox(bounds, center, gSphereRadius);
             if (touches) {
-                func_800039A8(mesh);
+                meshTest(mesh);
             }
         }
     }
 }
 
-void func_80003F74(const Node *node)
+/* Recursively walks a node tree for the active sphere query. */
+void nodeTestSphere(const Node *node)
 {
     int i;
 
-    if (func_800114F8(node) == NODE_MESHES) {
-        func_80003EAC(node);
-    } else if (func_800114F8(node) & NODE_CHILDREN) {
-        for (i = 0; i < func_80011500(node); i++) {
-            func_80003F74(func_80011508(node, i));
+    if (nodeGetType(node) == NODE_MESHES) {
+        nodeTestSphereMeshes(node);
+    } else if (nodeGetType(node) & NODE_CHILDREN) {
+        for (i = 0; i < nodeCountChildren(node); i++) {
+            nodeTestSphere(nodeGetChild(node, i));
         }
     }
 }
 
-/* Pushes a sphere out of the surface it touches. */
-int func_80004008(const Node *node, Vec3 center, float radius, int moveUp)
+/* Pushes a sphere out of the surface it touches, without moveZ only sideways. */
+int nodePushSphere(const Node *node, Vec3 center, float radius, int moveZ)
 {
     Vec3 push;
 
@@ -671,24 +672,24 @@ int func_80004008(const Node *node, Vec3 center, float radius, int moveUp)
         return 0;
     }
 
-    D_800EFD2C = radius;
-    D_800EFD28 = radius * radius;
-    D_800EFD50[0] = center[0];
-    D_800EFD50[1] = center[1];
-    D_800EFD50[2] = center[2];
-    D_800EFD00 = D_800EFD28 * 1.1f;
-    D_800EFD5C = TEST_SPHERE;
-    func_80003F74(node);
+    gSphereRadius = radius;
+    gSphereRadiusSquared = radius * radius;
+    gTestPoint[0] = center[0];
+    gTestPoint[1] = center[1];
+    gTestPoint[2] = center[2];
+    gHitDistance = gSphereRadiusSquared * 1.1f;
+    gTestKind = TEST_SPHERE;
+    nodeTestSphere(node);
 
-    if (D_800EFD00 < D_800EFD28) {
-        push[0] = center[0] - D_800EFD08[0];
-        push[1] = center[1] - D_800EFD08[1];
-        push[2] = center[2] - D_800EFD08[2];
+    if (gHitDistance < gSphereRadiusSquared) {
+        push[0] = center[0] - gHitPoint[0];
+        push[1] = center[1] - gHitPoint[1];
+        push[2] = center[2] - gHitPoint[2];
         vec3Normalize(push);
-        vec3Scale(push, radius - sqrtf(D_800EFD00), push);
+        vec3Scale(push, radius - sqrtf(gHitDistance), push);
         center[0] += push[0];
         center[1] += push[1];
-        if (moveUp) {
+        if (moveZ) {
             center[2] += push[2];
         }
         return 1;
@@ -696,11 +697,11 @@ int func_80004008(const Node *node, Vec3 center, float radius, int moveUp)
     return 0;
 }
 
-/* The same with a second radius that is only tested. Bit 0: pushed, bit 1: within the second radius. */
-int func_80004174(const Node *node, Vec3 center, float radius, float testRadius, int moveUp)
+/* The same with a second radius that is only tested. Returns SPHERE_HIT_*, both for the place before the push. */
+int nodePushSphereTest(const Node *node, Vec3 center, float radius, float testRadius, int moveZ)
 {
-    /* guess: the names and grouping of the sphere query and its two hit bits.
-     * func_8000CDF4 tests both bits independently. */
+    /* guess: the grouping of the sphere query and its two hit bits.
+     * areaTouchDoorAndSwitch tests both bits independently. */
     float *query;
     const float *nearest;
     const float margin = 10.0f;
@@ -710,10 +711,10 @@ int func_80004174(const Node *node, Vec3 center, float radius, float testRadius,
     float testSquared;
     float distance;
     float depth;
-    const short solidHit = 1;
-    const short rangeHit = 2;
+    const short solidHit = SPHERE_HIT_SOLID;
+    const short rangeHit = SPHERE_HIT_RANGE;
     short result;
-    const int noContact = 0;
+    const int noContact = SPHERE_HIT_NONE;
 
     if (node == 0) {
         return noContact;
@@ -721,46 +722,46 @@ int func_80004174(const Node *node, Vec3 center, float radius, float testRadius,
 
     result = noContact;
     if (radius > testRadius) {
-        D_800EFD2C = radius;
+        gSphereRadius = radius;
     } else {
-        D_800EFD2C = testRadius;
+        gSphereRadius = testRadius;
     }
-    searchRadius = D_800EFD2C;
-    D_800EFD28 = searchRadius * searchRadius;
-    query = D_800EFD50;
+    searchRadius = gSphereRadius;
+    gSphereRadiusSquared = searchRadius * searchRadius;
+    query = gTestPoint;
     query[0] = center[0];
     query[1] = center[1];
     query[2] = center[2];
-    D_800EFD00 = D_800EFD28 + margin;
-    D_800EFD5C = TEST_SPHERE;
-    func_80003F74(node);
+    gHitDistance = gSphereRadiusSquared + margin;
+    gTestKind = TEST_SPHERE;
+    nodeTestSphere(node);
 
     solidSquared = radius * radius;
-    if (D_800EFD00 < solidSquared) {
-        nearest = D_800EFD08;
+    if (gHitDistance < solidSquared) {
+        nearest = gHitPoint;
         push[0] = center[0] - nearest[0];
         push[1] = center[1] - nearest[1];
         push[2] = center[2] - nearest[2];
         vec3Normalize(push);
-        distance = sqrtf(D_800EFD00);
+        distance = sqrtf(gHitDistance);
         depth = radius - distance;
         vec3Scale(push, depth, push);
         center[0] += push[0];
         center[1] += push[1];
-        if (moveUp) {
+        if (moveZ) {
             center[2] += push[2];
         }
         result = solidHit;
     }
     testSquared = testRadius * testRadius;
-    if (D_800EFD00 < testSquared) {
+    if (gHitDistance < testSquared) {
         result += rangeHit;
     }
     return result;
 }
 
-/* Tests the meshes whose box is not entirely on one side of the ray from D_800EFD30 to end. */
-void func_80004340(const Node *node, const Vec3 end)
+/* Tests the meshes of a node, skipping any whose box has both ends of the ray beyond the same side. */
+void nodeTestRayMeshes(const Node *node, const Vec3 end)
 {
     int count;
     int i;
@@ -769,63 +770,64 @@ void func_80004340(const Node *node, const Vec3 end)
     float *minimum, *maximum;
 
     if (node == 0) {
-        D_800EFD00 = -1.0f;
+        gHitDistance = -1.0f;
         return;
     }
 
-    count = func_800115A8(node);
+    count = nodeCountMeshes(node);
     for (i = 0; i < count; i++) {
-        mesh = func_800115B0(node, i);
-        func_80011574(mesh, bounds);
+        mesh = nodeGetMesh(node, i);
+        meshGetBounds(mesh, bounds);
         minimum = bounds[0];
         maximum = bounds[1];
-        if (D_800EFD30.origin[0] < minimum[0] && end[0] < minimum[0]) {
+        if (gTestRay.origin[0] < minimum[0] && end[0] < minimum[0]) {
             continue;
         }
-        if (D_800EFD30.origin[1] < minimum[1] && end[1] < minimum[1]) {
+        if (gTestRay.origin[1] < minimum[1] && end[1] < minimum[1]) {
             continue;
         }
-        if (D_800EFD30.origin[2] < minimum[2] && end[2] < minimum[2]) {
+        if (gTestRay.origin[2] < minimum[2] && end[2] < minimum[2]) {
             continue;
         }
-        if (D_800EFD30.origin[0] > maximum[0] && end[0] > maximum[0]) {
+        if (gTestRay.origin[0] > maximum[0] && end[0] > maximum[0]) {
             continue;
         }
-        if (D_800EFD30.origin[1] > maximum[1] && end[1] > maximum[1]) {
+        if (gTestRay.origin[1] > maximum[1] && end[1] > maximum[1]) {
             continue;
         }
-        if (D_800EFD30.origin[2] > maximum[2] && end[2] > maximum[2]) {
+        if (gTestRay.origin[2] > maximum[2] && end[2] > maximum[2]) {
             continue;
         }
-        func_800039A8(mesh);
+        meshTest(mesh);
     }
 }
 
-void func_800044F4(const Node *node, const Vec3 end)
+/* Recursively walks a node tree for the active ray query. */
+void nodeTestRay(const Node *node, const Vec3 end)
 {
     int i;
 
-    if (func_800114F8(node) == NODE_MESHES) {
-        func_80004340(node, end);
-    } else if (func_800114F8(node) & NODE_CHILDREN) {
-        for (i = 0; i < func_80011500(node); i++) {
-            func_800044F4(func_80011508(node, i), end);
+    if (nodeGetType(node) == NODE_MESHES) {
+        nodeTestRayMeshes(node, end);
+    } else if (nodeGetType(node) & NODE_CHILDREN) {
+        for (i = 0; i < nodeCountChildren(node); i++) {
+            nodeTestRay(nodeGetChild(node, i), end);
         }
     }
 }
 
-/* Distance along the ray to the first surface, or -1. */
-float func_80004598(const Node *node, const Ray *ray, Vec3 point, Vec3 normal)
+/* Distance along the ray to the first surface. On a miss -1, and point and normal then hold old values. */
+float nodeRaycast(const Node *node, const Ray *ray, Vec3 point, Vec3 normal)
 {
     Ray *current;
     Vec3 end;
 
     if (node == 0) {
-        D_800EFD00 = -1.0f;
+        gHitDistance = -1.0f;
     } else {
-        current = &D_800EFD30;
-        D_800EFD00 = -1.0f;
-        D_800EFD00 = ray->length + 200.0f;
+        current = &gTestRay;
+        gHitDistance = -1.0f;
+        gHitDistance = ray->length + 200.0f;
         current->length = ray->length;
         current->direction[0] = ray->direction[0];
         current->direction[1] = ray->direction[1];
@@ -833,26 +835,27 @@ float func_80004598(const Node *node, const Ray *ray, Vec3 point, Vec3 normal)
         current->origin[0] = ray->origin[0];
         current->origin[1] = ray->origin[1];
         current->origin[2] = ray->origin[2];
-        D_800EFD5C = TEST_RAY;
+        gTestKind = TEST_RAY;
         vec3AddScaled(end, current->origin, current->length, current->direction);
-        func_800044F4(node, end);
+        nodeTestRay(node, end);
 
-        point[0] = D_800EFD08[0];
-        point[1] = D_800EFD08[1];
-        point[2] = D_800EFD08[2];
-        normal[0] = D_800EFD18[0];
-        normal[1] = D_800EFD18[1];
-        normal[2] = D_800EFD18[2];
-        if (D_800EFD00 > ray->length) {
-            D_800EFD00 = -1.0f;
+        point[0] = gHitPoint[0];
+        point[1] = gHitPoint[1];
+        point[2] = gHitPoint[2];
+        normal[0] = gHitNormal[0];
+        normal[1] = gHitNormal[1];
+        normal[2] = gHitNormal[2];
+        if (gHitDistance > ray->length) {
+            gHitDistance = -1.0f;
         }
     }
-    return D_800EFD00;
+    return gHitDistance;
 }
 
-/* Distance along the ray to an upright cylinder around center, or -1. */
-float func_800046F0(const Ray *ray, const Vec3 center, float radius, float hitRadius,
-                    float bottom, float top, Vec3 hit)
+/* Distance along the ray to an upright cylinder around center, or -1. The side counts as a flat plane that faces the
+ * ray. The caps are only tried if the ray misses it. */
+float rayHitCylinder(const Ray *ray, const Vec3 center, float radius, float hitRadius,
+                     float bottom, float top, Vec3 hit)
 {
     Vec4 plane;
     Vec3 point;
@@ -860,7 +863,7 @@ float func_800046F0(const Ray *ray, const Vec3 center, float radius, float hitRa
     float distance;
     float x, y;
     Vec3 facing;
-    float squared, offset;  /* guess: x also holds the square of the radius */
+    float squared, offset;  /* x doubles as the squared radius after the horizontal distance calculation */
 
     facing[0] = ray->direction[0];
     facing[1] = ray->direction[1];
@@ -876,8 +879,8 @@ float func_800046F0(const Ray *ray, const Vec3 center, float radius, float hitRa
     point[0] = center[0] + facing[0];
     point[1] = center[1] + facing[1];
     point[2] = center[2] + facing[2];
-    func_80011290(plane, normal, point);
-    distance = func_800026E4(plane, ray, hit);
+    planeThroughPoint(plane, normal, point);
+    distance = rayHitPlane(plane, ray, hit);
     if (distance > 0.0f && hit[2] >= bottom && hit[2] <= top) {
         y = point[1] - hit[1];
         x = point[0] - hit[0];
@@ -895,8 +898,8 @@ float func_800046F0(const Ray *ray, const Vec3 center, float radius, float hitRa
         normal[1] = 0.0f;
         normal[0] = 0.0f;
         normal[2] = -1.0f;
-        func_80011290(plane, normal, point);
-        distance = func_800026E4(plane, ray, hit);
+        planeThroughPoint(plane, normal, point);
+        distance = rayHitPlane(plane, ray, hit);
         if (distance > 0.0f) {
             y = point[1] - hit[1];
             x = point[0] - hit[0];
@@ -907,12 +910,13 @@ float func_800046F0(const Ray *ray, const Vec3 center, float radius, float hitRa
             }
         }
     } else {
+        /* PAL tests the top disk around the offset side point. The bottom disk uses the center. */
         point[2] = top;
         normal[0] = 0.0f;
         normal[1] = 0.0f;
         normal[2] = 1.0f;
-        func_80011290(plane, normal, point);
-        distance = func_800026E4(plane, ray, hit);
+        planeThroughPoint(plane, normal, point);
+        distance = rayHitPlane(plane, ray, hit);
         if (distance > 0.0f) {
             y = point[1] - hit[1];
             x = point[0] - hit[0];

@@ -1,21 +1,24 @@
 #include "libc/print.h"
+#include "libc/routines.h"
 
-void *func_800C005C(void *dst, const char *src, unsigned int count);
+void *formatWrite(void *dst, const char *src, unsigned int count);
 
-int func_800BFFF0(char *dst, const char *fmt, ...)
+/* Formats text into dst using printf-style specifiers and null-terminates it. */
+int formatText(char *dst, const char *fmt, ...)
 {
-    int ans;
-    va_list ap;
+    int written;
+    va_list args;
 
-    ap = (va_list)&fmt + sizeof(fmt);
-    ans = func_800C8600(func_800C005C, dst, fmt, ap);
-    if (ans >= 0) {
-        dst[ans] = '\0';
+    args = (va_list)&fmt + sizeof(fmt);
+    written = printFormat(formatWrite, dst, fmt, args);
+    if (written >= 0) {
+        dst[written] = '\0';
     }
-    return ans;
+    return written;
 }
 
-void *func_800C005C(void *dst, const char *src, unsigned int count)
+/* Appends formatted bytes to a string buffer and returns the next position. */
+void *formatWrite(void *dst, const char *src, unsigned int count)
 {
-    return (char *)func_800C9790(dst, src, count) + count;
+    return (char *)bytesCopy(dst, src, count) + count;
 }

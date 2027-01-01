@@ -9,9 +9,9 @@
 .text
 .set noreorder
 .set noat
-.globl func_800C85A0
-.ent func_800C85A0
-func_800C85A0:
+.globl interruptsSetMask
+.ent interruptsSetMask
+interruptsSetMask:
     mfc0    t1, C0_STATUS
     andi    v0, t1, CPU_MASK
     lui     t2, MI_BASE_HIGH
@@ -23,9 +23,9 @@ func_800C85A0:
     lui     at, RCP_MASK_HIGH
     and     t0, a0, at
     srl     t0, t0, 15
-    lui     t2, %hi(D_800EF020)
+    lui     t2, %hi(gInterruptMaskCommands)
     addu    t2, t2, t0
-    lhu     t2, %lo(D_800EF020)(t2)
+    lhu     t2, %lo(gInterruptMaskCommands)(t2)
     lui     at, MI_BASE_HIGH
     sw      t2, MI_INTR_MASK(at)
 
@@ -40,4 +40,4 @@ func_800C85A0:
     nop
     jr      ra
      nop
-.end func_800C85A0
+.end interruptsSetMask

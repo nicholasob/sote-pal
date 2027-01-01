@@ -1,37 +1,37 @@
-#include "sprite_draw.h"
+#include "numbers.h"
 #include "sprite.h"
+#include "sprite_draw.h"
 
 /* Sets the place, scale and color of a sprite, clips tiles and draws them.
- * guess: all names, external vs static linkage of the shared state and tile
+ * guess: external and not static linkage of the shared state and tile
  * helper, and keeping 8001CF20..8001CF9F in the same translation unit as
  * 8001CFA0..8001F268 (8001CF50 and 8001CFA0 are 16-byte aligned; 8001CFC4,
  * 8001E44C, 8001E574 and 8001E628 are unaligned and share one object). */
-void *D_800D5CF0 = 0;
-unsigned short D_800D5CF4 = 0;
+void *gSpriteLoadedImage = 0;   /* tile image pointer currently loaded into texture memory */
+unsigned short gSpriteFlags = 0;    /* cached flags for deciding which state changes to emit */
 
-int D_8018D070;
-int D_8018D074;
-int D_8018D078;
-int D_8018D07C;
+int gSpriteClipRight;           /* right edge in pixels of the sprite clipping rectangle */
+int gSpriteClipBottom;          /* bottom edge in pixels of the sprite clipping rectangle */
+int gSpriteClipLeft;            /* left edge in pixels of the sprite clipping rectangle */
+int gSpriteClipTop;             /* top edge in pixels of the sprite clipping rectangle */
 
-/* guess: the area that sprites are cut to. func_800088A0 passes 0, width - 1, 0 and height - 1. */
-
-void func_8001CF20(int left, int right, int top, int bottom)
+/* Sets the pixel rectangle that sprite tiles are clipped to (overlayDraw passes 0..width-1, 0..height-1). */
+void spriteSetClip(int left, int right, int top, int bottom)
 {
-    D_8018D078 = left;
-    D_8018D07C = top;
-    D_8018D070 = right;
-    D_8018D074 = bottom;
+    gSpriteClipLeft = left;
+    gSpriteClipTop = top;
+    gSpriteClipRight = right;
+    gSpriteClipBottom = bottom;
 }
 
-void func_8001CF44(Sprite *sprite, int x, int y)
+void spriteSetPosition(Sprite *sprite, int x, int y)
 {
     sprite->x = x;
     sprite->y = y;
 }
 
 /* A scale of 1 clears all flags and not only SPRITE_SCALE. */
-void func_8001CF50(Sprite *sprite, float scaleX, float scaleY)
+void spriteSetScale(Sprite *sprite, float scaleX, float scaleY)
 {
     sprite->scaleX = scaleX;
     sprite->scaleY = scaleY;
@@ -42,8 +42,8 @@ void func_8001CF50(Sprite *sprite, float scaleX, float scaleY)
     }
 }
 
-void func_8001CFA0(Sprite *sprite, unsigned char red, unsigned char green, unsigned char blue,
-                   unsigned char alpha)
+void spriteSetColor(Sprite *sprite, unsigned char red, unsigned char green, unsigned char blue,
+                    unsigned char alpha)
 {
     sprite->red = red;
     sprite->green = green;
@@ -51,11 +51,9 @@ void func_8001CFA0(Sprite *sprite, unsigned char red, unsigned char green, unsig
     sprite->alpha = alpha;
 }
 
-/* Draws one tile of a sprite. guess: all names. */
+/* Draws one tile of a sprite. */
 
 #define TEXEL_LIMIT 2047
-#define MAX(a, b) ((a) > (b) ? (a) : (b))
-#define MIN(a, b) ((a) < (b) ? (a) : (b))
 
 /* Lines of a texture consist of words of eight bytes. */
 #define WORDS(bytes) MAX(1, (bytes) / 8)
@@ -69,7 +67,8 @@ void func_8001CFA0(Sprite *sprite, unsigned char red, unsigned char green, unsig
  LOAD_SYNC(list); \
  LOAD_BLOCK(list, G_TX_LOADTILE, MIN(last, TEXEL_LIMIT), step); \
  PIPE_SYNC(list); \
- SET_TILE(list, sprite->format, size, ((lineBytes) + 7) >> 3, 0, G_TX_RENDERTILE, clampT, maskT, shiftT, clampS, maskS, shiftS); \
+ SET_TILE(list, sprite->format, size, ((lineBytes) + 7) >> 3, 0, G_TX_RENDERTILE, \
+          clampT, maskT, shiftT, clampS, maskS, shiftS); \
  SET_TILE_SIZE(list, G_TX_RENDERTILE, (width - 1) << 2, (height - 1) << 2)
 
 typedef struct TextureRectangle {
@@ -87,8 +86,8 @@ typedef struct TextureRectangle {
 } TextureRectangle;
 
 /* Clips the tile, loads its image if another one is loaded and draws it. */
-void func_8001CFC4(Gfx **gfx, Sprite *sprite, Tile *tile, int left, int top, int right, int bottom,
-                   int s, int t, int stepS, int stepT, short mask, short flipY)
+void spriteDrawTile(Gfx **gfx, Sprite *sprite, Tile *tile, int left, int top, int right, int bottom,
+                    int s, int t, int stepS, int stepT, short mask, short flipY)
 {
     int firstS;
     int firstT;
@@ -112,34 +111,35 @@ void func_8001CFC4(Gfx **gfx, Sprite *sprite, Tile *tile, int left, int top, int
     height = sprite->tileHeight;
     list = *gfx;
     r = &rectangle; /* guess: the place. The original does write the rectangle through a pointer. */
-    if (left >= D_8018D070 || top >= D_8018D074 || right < D_8018D078 || bottom < D_8018D07C) {
+    if (left >= gSpriteClipRight || top >= gSpriteClipBottom || right < gSpriteClipLeft || bottom < gSpriteClipTop) {
         return;
     }
-    if (left < D_8018D078) {
-        x0 = D_8018D078 << 2;
-        firstS = s + ((D_8018D078 - left) * stepS >> 5);
+    /* Clipping the left or top edge also advances the first texture sample. */
+    if (left < gSpriteClipLeft) {
+        x0 = gSpriteClipLeft << 2;
+        firstS = s + ((gSpriteClipLeft - left) * stepS >> 5);
     } else {
         x0 = left << 2;
         firstS = s;
     }
-    if (top < D_8018D07C) {
-        y0 = D_8018D07C << 2;
-        firstT = t + ((D_8018D07C - top) * stepT >> 5);
+    if (top < gSpriteClipTop) {
+        y0 = gSpriteClipTop << 2;
+        firstT = t + ((gSpriteClipTop - top) * stepT >> 5);
     } else {
         y0 = top << 2;
         firstT = t;
     }
-    if (right >= D_8018D070) {
-        x1 = D_8018D070 << 2;
+    if (right >= gSpriteClipRight) {
+        x1 = gSpriteClipRight << 2;
     } else {
         x1 = right << 2;
     }
-    if (bottom >= D_8018D074) {
-        y1 = D_8018D074 << 2;
+    if (bottom >= gSpriteClipBottom) {
+        y1 = gSpriteClipBottom << 2;
     } else {
         y1 = bottom << 2;
     }
-    /* guess: variables like clampS and maskS, although they never change. The frame size and the
+    /* guess: variables for the tile settings, including those that stay constant. The frame size and the
      * order of the operands in the tile commands of the original fit this. */
     clampT = G_TX_CLAMP;
     maskT = 0;
@@ -151,7 +151,8 @@ void func_8001CFC4(Gfx **gfx, Sprite *sprite, Tile *tile, int left, int top, int
         maskS = mask;
         clampS = G_TX_MIRROR;
     }
-    if (D_800D5CF0 != tile->image) {
+    /* Reuse the last image within a sprite. The load size can differ from the size used to draw. */
+    if (gSpriteLoadedImage != tile->image) {
         switch (sprite->size) {
         case G_IM_SIZ_4b:
             if (sprite->flags & SPRITE_SWAPPED) {
@@ -171,7 +172,7 @@ void func_8001CFC4(Gfx **gfx, Sprite *sprite, Tile *tile, int left, int top, int
             break;
         case G_IM_SIZ_16b:
             if (sprite->format == G_IM_FMT_YUV) {
-                /* A pixel has its own brightness, the colors lie in the other half of the memory. */
+                /* YUV loads two bytes per pixel but uses one per pixel for the tile stride. */
                 if (sprite->flags & SPRITE_SWAPPED) {
                     LOAD_TILE_IMAGE(list, G_IM_SIZ_16b, G_IM_SIZ_16b, width * height - 1, 0, width);
                 } else {
@@ -188,7 +189,7 @@ void func_8001CFC4(Gfx **gfx, Sprite *sprite, Tile *tile, int left, int top, int
             }
             break;
         case G_IM_SIZ_32b:
-            /* Half of every pixel lies in the other half of the memory. */
+            /* The tile stride counts two bytes per pixel even though the load counts four. */
             if (sprite->flags & SPRITE_SWAPPED) {
                 LOAD_TILE_IMAGE(list, G_IM_SIZ_32b, G_IM_SIZ_32b, width * height - 1, 0, width * 2);
             } else {
@@ -197,7 +198,7 @@ void func_8001CFC4(Gfx **gfx, Sprite *sprite, Tile *tile, int left, int top, int
             }
             break;
         }
-        D_800D5CF0 = tile->image;
+        gSpriteLoadedImage = tile->image;
     }
     r->command = G_TEXRECT;
     r->tile = G_TX_RENDERTILE;
@@ -214,14 +215,14 @@ void func_8001CFC4(Gfx **gfx, Sprite *sprite, Tile *tile, int left, int top, int
     }
     r->stepT = stepT;
     if (flipY) {
-        r->stepT = 0xFC00;
+        r->stepT = 0xFC00;      /* -1.0 in s5.10 fixed point, stepping backwards along T */
     }
     TEXTURE_RECTANGLE(list, r->left, r->top, r->right, r->bottom, r->tile, r->s, r->t, r->stepS, r->stepT);
     PIPE_SYNC(list);
     *gfx = list;
 }
 
-/* Draws sprites. guess: all names. */
+/* Draws sprites. */
 
 #define FAR_AWAY 9000           /* no tile is that far */
 
@@ -242,16 +243,16 @@ void func_8001CFC4(Gfx **gfx, Sprite *sprite, Tile *tile, int left, int top, int
 #define SET_VIDEO_COLORS(list) SET_CONVERT(list, 175, -43, -89, 222, 114, 42)
 
 /* Prepares the display for sprites. */
-void func_8001E44C(Gfx **gfx)
+void spriteModeBegin(Gfx **gfx)
 {
     Gfx *list;
 
     list = *gfx;
-    D_800D5CF4 = 0;
-    D_8018D078 = 0;
-    D_8018D07C = 0;
-    D_8018D070 = 320;
-    D_8018D074 = 240;
+    gSpriteFlags = 0;
+    gSpriteClipLeft = 0;
+    gSpriteClipTop = 0;
+    gSpriteClipRight = 320;
+    gSpriteClipBottom = 240;
     PIPE_SYNC(list);
     SET_OTHER_MODE(list, CYCLE_TYPE, CYCLE_1);
     SET_TEXTURE(list, 0x8000, 0x8000, 1);
@@ -267,7 +268,7 @@ void func_8001E44C(Gfx **gfx)
 }
 
 /* Sets the display back and ends the list. */
-void func_8001E574(Gfx **gfx)
+void spriteModeEnd(Gfx **gfx)
 {
     Gfx *list;
 
@@ -275,10 +276,10 @@ void func_8001E574(Gfx **gfx)
     SET_TEXTURE(list, 0x8000, 0x8000, 0);
     SET_COMBINE(list, ZERO, ZERO, ZERO, SHADE, ZERO, ZERO, ZERO, SHADE,
                 ZERO, ZERO, ZERO, SHADE, ZERO, ZERO, ZERO, SHADE);
-    if (D_800D5CF4 & SPRITE_BLEND) {
+    if (gSpriteFlags & SPRITE_BLEND) {
         SET_RENDER_MODE(list, FORCE_BL | BLEND_NOTHING);
     }
-    if (D_800D5CF4 & SPRITE_ALPHA_TEST) {
+    if (gSpriteFlags & SPRITE_ALPHA_TEST) {
         SET_ALPHA_COMPARE(list, 0);
     }
     END_LIST(list);
@@ -286,7 +287,7 @@ void func_8001E574(Gfx **gfx)
 }
 
 /* Sets the display up for a sprite and draws its tiles in rows. */
-void func_8001E628(Sprite *sprite, Gfx **gfx)
+void spriteDraw(Sprite *sprite, Gfx **gfx)
 {
     int i;
     Gfx *list;
@@ -310,7 +311,7 @@ void func_8001E628(Sprite *sprite, Gfx **gfx)
     int left;
     int bottom;
     int top;
-    int offsetS;                /* guess: these two, only their places in the frame are known */
+    int offsetS;                /* fractional screen position corrections in texture units */
     int offsetT;
 
     if (sprite->flags & SPRITE_HIDDEN) {
@@ -318,39 +319,42 @@ void func_8001E628(Sprite *sprite, Gfx **gfx)
     }
     flipX = sprite->flags & SPRITE_FLIP_X;
     flipY = sprite->flags & SPRITE_FLIP_Y;
-    D_800D5CF0 = 0;
+    gSpriteLoadedImage = 0;
     list = *gfx;
     tile = sprite->tiles;
-    if (D_800D5CF4 & SPRITE_RESET) {
-        D_800D5CF4 = ~sprite->flags;
+    /* A reset sprite keeps the caller's render state and forces the next ordinary sprite to refresh it. */
+    if (gSpriteFlags & SPRITE_RESET) {
+        gSpriteFlags = ~sprite->flags;
     }
     if (sprite->flags & SPRITE_RESET) {
-        D_800D5CF4 = sprite->flags;
+        gSpriteFlags = sprite->flags;
     }
-    if (sprite->flags != D_800D5CF4) {
-        if ((sprite->flags & SPRITE_BLEND) && !(D_800D5CF4 & SPRITE_BLEND)) {
-            SET_RENDER_MODE(list, IM_RD | CVG_DST_FULL | FORCE_BL | BLEND_WITH_MEMORY | BLEND_WITH_MEMORY_FIRST);
-        } else if (!(sprite->flags & SPRITE_BLEND) && (D_800D5CF4 & SPRITE_BLEND)) {
+    /* Emit RDP state changes only for sprite flags that differ from gSpriteFlags. */
+    if (sprite->flags != gSpriteFlags) {
+        if ((sprite->flags & SPRITE_BLEND) && !(gSpriteFlags & SPRITE_BLEND)) {
+            SET_RENDER_MODE(list, IM_RD | CVG_DST_FULL | FORCE_BL | BLEND_WITH_MEMORY | BLEND_WITH_MEMORY_SECOND);
+        } else if (!(sprite->flags & SPRITE_BLEND) && (gSpriteFlags & SPRITE_BLEND)) {
             SET_RENDER_MODE(list, AA_EN | CVG_X_ALPHA | ALPHA_CVG_SEL | FORCE_BL | BLEND_NOTHING);
         }
-        if ((sprite->flags & SPRITE_ALPHA_TEST) && !(D_800D5CF4 & SPRITE_ALPHA_TEST)) {
+        if ((sprite->flags & SPRITE_ALPHA_TEST) && !(gSpriteFlags & SPRITE_ALPHA_TEST)) {
             SET_BLEND_COLOR(list, 255, 255, 255, 1);
             SET_ALPHA_COMPARE(list, 1);
-        } else if (!(sprite->flags & SPRITE_ALPHA_TEST) && (D_800D5CF4 & SPRITE_ALPHA_TEST)) {
+        } else if (!(sprite->flags & SPRITE_ALPHA_TEST) && (gSpriteFlags & SPRITE_ALPHA_TEST)) {
             SET_ALPHA_COMPARE(list, 0);
         }
-        if ((sprite->flags & SPRITE_SMOOTH) && !(D_800D5CF4 & SPRITE_SMOOTH)) {
+        if ((sprite->flags & SPRITE_SMOOTH) && !(gSpriteFlags & SPRITE_SMOOTH)) {
             SET_OTHER_MODE(list, TEXTURE_FILTER, FILTER_AVERAGE);
-        } else if (!(sprite->flags & SPRITE_SMOOTH) && (D_800D5CF4 & SPRITE_SMOOTH)) {
+        } else if (!(sprite->flags & SPRITE_SMOOTH) && (gSpriteFlags & SPRITE_SMOOTH)) {
             SET_OTHER_MODE(list, TEXTURE_FILTER, FILTER_POINT);
         }
-        if ((sprite->flags & SPRITE_SCALE) && !(D_800D5CF4 & SPRITE_SCALE)) {
+        if ((sprite->flags & SPRITE_SCALE) && !(gSpriteFlags & SPRITE_SCALE)) {
             SET_OTHER_MODE(list, TEXTURE_FILTER, FILTER_AVERAGE);
-        } else if (!(sprite->flags & SPRITE_SCALE) && (D_800D5CF4 & SPRITE_SCALE)) {
+        } else if (!(sprite->flags & SPRITE_SCALE) && (gSpriteFlags & SPRITE_SCALE)) {
             SET_OTHER_MODE(list, TEXTURE_FILTER, FILTER_POINT);
         }
     }
-    D_800D5CF4 = sprite->flags;
+    gSpriteFlags = sprite->flags;
+    /* Tint the sprite, except for the YUV pictures below. Its alpha counts only when it is less than 255. */
     SET_PRIM_COLOR(list, sprite->red, sprite->green, sprite->blue, sprite->alpha);
     if (sprite->format == G_IM_FMT_IA || sprite->format == G_IM_FMT_I) {
         if (sprite->alpha == 255) {
@@ -365,6 +369,7 @@ void func_8001E628(Sprite *sprite, Gfx **gfx)
             COMBINE_COLOR_AND_ALPHA(list);
         }
     }
+    /* Load CI palette or configure YUV-to-RGB conversion when needed. */
     if (sprite->format == G_IM_FMT_CI) {
         SET_OTHER_MODE(list, TLUT_MODE, TLUT_RGBA16);
         if (sprite->size == G_IM_SIZ_4b) {
@@ -394,6 +399,7 @@ void func_8001E628(Sprite *sprite, Gfx **gfx)
     } else {
         scaleY = scaleX = 1.0f;
     }
+    /* Walk through tiles in rows, clipping and drawing each visible tile. */
     if (tile != 0) {
         if ((sprite->flags & SPRITE_COPY) && sprite->format != G_IM_FMT_YUV) {
             SET_OTHER_MODE(list, CYCLE_TYPE, CYCLE_COPY);
@@ -408,6 +414,7 @@ void func_8001E628(Sprite *sprite, Gfx **gfx)
             } else {
                 right = left + tile->width;
             }
+            /* At a row boundary, take the height from its first tile or fall back to the sprite tile height. */
             if (left < 0 || right > sprite->width) {
                 left = 0;
                 if (top == -1) {
@@ -454,6 +461,7 @@ void func_8001E628(Sprite *sprite, Gfx **gfx)
                 } else {
                     left = 0;
                 }
+                /* Convert the row to screen coordinates. A flipped row starts at its last texel. */
                 y = sprite->y + top * scaleY;
                 screenTop = y + 0.9999f;
                 screenBottom = sprite->y + bottom * scaleY + 0.9999f;
@@ -474,6 +482,7 @@ void func_8001E628(Sprite *sprite, Gfx **gfx)
             x = sprite->x + left * scaleX;
             screenLeft = x + 0.9999f;
             screenRight = sprite->x + right * scaleX + 0.9999f;
+            /* Mirroring uses a wrap mask only for the listed powers of two. */
             if (flipX) {
                 switch (tile->width) {
                 case 8:
@@ -511,11 +520,12 @@ void func_8001E628(Sprite *sprite, Gfx **gfx)
             if ((sprite->flags & SPRITE_COPY) && sprite->format != G_IM_FMT_YUV) {
                 screenRight--;
             }
+            /* Tiles without an image still take up space in the row. */
             if (tile->image != 0) {
                 stepS = 1024.0f / scaleX + 0.5f;
                 stepT = 1024.0f / scaleY + 0.5f;
-                func_8001CFC4(&list, sprite, tile, screenLeft, screenTop, screenRight, screenBottom, s, t,
-                              stepS, stepT, mask, flipY);
+                spriteDrawTile(&list, sprite, tile, screenLeft, screenTop, screenRight, screenBottom, s, t,
+                               stepS, stepT, mask, flipY);
             }
             if (flipX) {
                 right -= tile->width;
@@ -523,6 +533,7 @@ void func_8001E628(Sprite *sprite, Gfx **gfx)
                 left += tile->width;
             }
         }
+        /* Leave copy or conversion mode and disable the palette for subsequent draws. */
         if (sprite->flags & SPRITE_COPY) {
             SET_OTHER_MODE(list, CYCLE_TYPE, CYCLE_1);
         }

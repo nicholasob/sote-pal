@@ -8,9 +8,9 @@ from collections import defaultdict
 from io import BytesIO
 from struct import Struct
 
-from elftools.elf.elffile import ELFFile
 from rom import BOOT, MAIN_END, RAM_END
 from sections import DATA_NAME, numeric_offset
+from variables import ELFFile
 
 WORD = Struct(">I")
 

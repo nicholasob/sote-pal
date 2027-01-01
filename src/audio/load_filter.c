@@ -1,22 +1,17 @@
-#include "fx.h"
+#include "mixer.h"
 
 /* guess: these four routines form one unit. Both formats use the same load filter. */
 
-#define AL_ADPCM_WAVE 0
-#define AL_RAW16_WAVE 1
-
-#define A_LOOP    0x02
-
+/* Each ADPCM frame decodes 16 samples from 9 compressed bytes. */
 #define ADPCMFSIZE  16
 #define ADPCMFBYTES 9
 
 #define K0_TO_PHYS(x) ((unsigned int)(x) & 0x1FFFFFFF)
 
-extern void func_800CDAD0(void *src, void *dst, int len);
-
-Acmd *func_800C6114(void *filter, short *outp, int outCount, int sampleOffset, Acmd *p)
+/* Emits commands to load uncompressed 16-bit samples, handling loops and zero-padding past end. */
+Acmd *loadFilterRenderRaw(void *filter, short *outp, int outCount, int sampleOffset, Acmd *cmdList)
 {
-    Acmd *ptr = p;
+    Acmd *cmd = cmdList;
     int nbytes;
     int dramLoc;
     int dramAlign;
@@ -24,59 +19,61 @@ Acmd *func_800C6114(void *filter, short *outp, int outCount, int sampleOffset, A
     int overFlow;
     int startZero;
     int nSam;
-    int op;
-    ALLoadFilter *f = (ALLoadFilter *)filter;
+    int outOffset;
+    ALLoadFilter *loader = (ALLoadFilter *)filter;
 
     if (outCount == 0) {
-        return ptr;
+        return cmd;
     }
 
-    if (f->sample + outCount > f->loopEnd && f->loopCount != 0) {
-        nSam = f->loopEnd - f->sample;
+    /* Handle loop wraparound by loading the tail to loopEnd, then repeating from loopStart. */
+    if (loader->sample + outCount > loader->loopEnd && loader->loopCount != 0) {
+        nSam = loader->loopEnd - loader->sample;
         nbytes = nSam << 1;
         if (nSam > 0) {
-            dramLoc = (f->dma)(f->memin, nbytes, f->dmaState);
+            dramLoc = (loader->dma)(loader->memin, nbytes, loader->dmaState);
             dramAlign = dramLoc & 7;
             nbytes += dramAlign;
-            aSetBuffer(ptr++, 0, *outp, 0, nbytes - (nbytes & 7) + 8);
-            aLoadBuffer(ptr++, dramLoc - dramAlign);
+            aSetBuffer(cmd++, 0, *outp, 0, nbytes - (nbytes & 7) + 8);
+            aLoadBuffer(cmd++, dramLoc - dramAlign);
         } else {
             dramAlign = 0;
         }
         *outp += dramAlign;
-        f->memin = (int)f->table->base + (f->loopStart << 1);
-        f->sample = f->loopStart;
-        op = *outp;
+        loader->memin = (int)loader->table->base + (loader->loopStart << 1);
+        loader->sample = loader->loopStart;
+        outOffset = *outp;
 
         while (nSam < outCount) {
-            op += nSam << 1;
+            outOffset += nSam << 1;
             outCount -= nSam;
-            if (f->loopCount != -1 && f->loopCount != 0) {
-                f->loopCount--;
+            if (loader->loopCount != LOOP_FOREVER && loader->loopCount != 0) {
+                loader->loopCount--;
             }
-            if (outCount < f->loopEnd - f->loopStart) {
+            if (outCount < loader->loopEnd - loader->loopStart) {
                 nSam = outCount;
             } else {
-                nSam = f->loopEnd - f->loopStart;
+                nSam = loader->loopEnd - loader->loopStart;
             }
             nbytes = nSam << 1;
-            dramLoc = (f->dma)(f->memin, nbytes, f->dmaState);
+            dramLoc = (loader->dma)(loader->memin, nbytes, loader->dmaState);
             dramAlign = dramLoc & 7;
             nbytes += dramAlign;
-            dmemAlign = (op & 7) ? (8 - (op & 7)) : 0;
-            aSetBuffer(ptr++, 0, op + dmemAlign, 0, nbytes - (nbytes & 7) + 8);
-            aLoadBuffer(ptr++, dramLoc - dramAlign);
+            dmemAlign = (outOffset & 7) ? (8 - (outOffset & 7)) : 0;
+            aSetBuffer(cmd++, 0, outOffset + dmemAlign, 0, nbytes - (nbytes & 7) + 8);
+            aLoadBuffer(cmd++, dramLoc - dramAlign);
             if (dramAlign || dmemAlign) {
-                aDMEMMove(ptr++, op + dramAlign + dmemAlign, op, nSam << 1);
+                aDMEMMove(cmd++, outOffset + dramAlign + dmemAlign, outOffset, nSam << 1);
             }
         }
-        f->sample += outCount;
-        f->memin += outCount << 1;
-        return ptr;
+        loader->sample += outCount;
+        loader->memin += outCount << 1;
+        return cmd;
     }
 
+    /* Non-looping load: clamp at the end of the wave table and zero-fill any overrun. */
     nbytes = outCount << 1;
-    overFlow = f->memin + nbytes - (int)f->table->base - f->table->len;
+    overFlow = loader->memin + nbytes - (int)loader->table->base - loader->table->len;
     if (overFlow < 0) {
         overFlow = 0;
     }
@@ -86,19 +83,19 @@ Acmd *func_800C6114(void *filter, short *outp, int outCount, int sampleOffset, A
     if (overFlow < nbytes) {
         if (outCount > 0) {
             nbytes -= overFlow;
-            dramLoc = (f->dma)(f->memin, nbytes, f->dmaState);
+            dramLoc = (loader->dma)(loader->memin, nbytes, loader->dmaState);
             dramAlign = dramLoc & 7;
             nbytes += dramAlign;
-            aSetBuffer(ptr++, 0, *outp, 0, nbytes - (nbytes & 7) + 8);
-            aLoadBuffer(ptr++, dramLoc - dramAlign);
+            aSetBuffer(cmd++, 0, *outp, 0, nbytes - (nbytes & 7) + 8);
+            aLoadBuffer(cmd++, dramLoc - dramAlign);
         } else {
             dramAlign = 0;
         }
         *outp += dramAlign;
-        f->sample += outCount;
-        f->memin += outCount << 1;
+        loader->sample += outCount;
+        loader->memin += outCount << 1;
     } else {
-        f->memin += outCount << 1;
+        loader->memin += outCount << 1;
     }
 
     if (overFlow) {
@@ -106,121 +103,128 @@ Acmd *func_800C6114(void *filter, short *outp, int outCount, int sampleOffset, A
         if (startZero < 0) {
             startZero = 0;
         }
-        aClearBuffer(ptr++, *outp + startZero, overFlow);
+        aClearBuffer(cmd++, *outp + startZero, overFlow);
     }
-    return ptr;
+    return cmd;
 }
 
-static Acmd *func_800C64C0(Acmd *ptr, ALLoadFilter *f, int tSam, int nbytes, short outp, short inp, unsigned int flags)
+/* Loads aligned ADPCM bytes via DMA, sets loop state if requested, and emits a decode command. */
+static Acmd *adpcmDecode(Acmd *cmd, ALLoadFilter *loader, int totalSamples, int nbytes,
+                         short outp, short inp, unsigned int flags)
 {
     int dramAlign;
     int dramLoc;
 
     if (nbytes > 0) {
-        dramLoc = (f->dma)(f->memin, nbytes, f->dmaState);
+        dramLoc = (loader->dma)(loader->memin, nbytes, loader->dmaState);
         dramAlign = dramLoc & 7;
         nbytes += dramAlign;
-        aSetBuffer(ptr++, 0, inp, 0, nbytes - (nbytes & 7) + 8);
-        aLoadBuffer(ptr++, dramLoc - dramAlign);
+        aSetBuffer(cmd++, 0, inp, 0, nbytes - (nbytes & 7) + 8);
+        aLoadBuffer(cmd++, dramLoc - dramAlign);
     } else {
         dramAlign = 0;
     }
 
     if (flags & A_LOOP) {
-        aSetLoop(ptr++, K0_TO_PHYS(f->lstate));
+        aSetLoop(cmd++, K0_TO_PHYS(loader->lstate));
     }
 
-    aSetBuffer(ptr++, 0, inp + dramAlign, outp, tSam << 1);
-    aADPCMdec(ptr++, flags, K0_TO_PHYS(f->state));
-    f->first = 0;
-    return ptr;
+    aSetBuffer(cmd++, 0, inp + dramAlign, outp, totalSamples << 1);
+    aADPCMdec(cmd++, flags, K0_TO_PHYS(loader->state));
+    loader->first = A_CONTINUE;
+    return cmd;
 }
 
-Acmd *func_800C65EC(void *filter, short *outp, int outCount, int sampleOffset, Acmd *p)
+/* Emits commands to load the ADPCM codebook and decode compressed frames with looping. */
+Acmd *loadFilterRenderAdpcm(void *filter, short *outp, int outCount, int sampleOffset, Acmd *cmdList)
 {
-    Acmd *ptr = p;
+    Acmd *cmd = cmdList;
     short inp;
-    int tsam;
+    int totalSamples;
     int nframes;
     int nbytes;
     int overFlow;
     int startZero;
     int nOver;
     int nSam;
-    int op;
+    int decodeOffset;
     int nLeft;
-    int bEnd;
+    int outEnd;
     int decoded = 0;
     int looped = 0;
-    ALLoadFilter *f = (ALLoadFilter *)filter;
+    ALLoadFilter *loader = (ALLoadFilter *)filter;
 
     if (outCount == 0) {
-        return ptr;
+        return cmd;
     }
 
     inp = 0;
-    aLoadADPCM(ptr++, f->bookSize, K0_TO_PHYS(f->table->waveInfo.adpcmWave.book->book));
+    aLoadADPCM(cmd++, loader->bookSize, K0_TO_PHYS(loader->table->waveInfo.adpcmWave.book->book));
 
-    looped = (outCount + f->sample > f->loopEnd) && (f->loopCount != 0);
+    /* Count the frames needed for this request (or up to the loop end), minus samples left from the last frame. */
+    looped = (outCount + loader->sample > loader->loopEnd) && (loader->loopCount != 0);
     if (looped) {
-        nSam = f->loopEnd - f->sample;
+        nSam = loader->loopEnd - loader->sample;
     } else {
         nSam = outCount;
     }
 
-    if (f->lastsam) {
-        nLeft = ADPCMFSIZE - f->lastsam;
+    if (loader->lastsam) {
+        nLeft = ADPCMFSIZE - loader->lastsam;
     } else {
         nLeft = 0;
     }
-    tsam = nSam - nLeft;
-    if (tsam < 0) {
-        tsam = 0;
+    totalSamples = nSam - nLeft;
+    if (totalSamples < 0) {
+        totalSamples = 0;
     }
 
-    nframes = (tsam + ADPCMFSIZE - 1) >> 4;
+    nframes = (totalSamples + ADPCMFSIZE - 1) >> 4;
     nbytes = nframes * ADPCMFBYTES;
 
+    /* Decode the tail before restarting from the saved loop state. */
     if (looped) {
-        ptr = func_800C64C0(ptr, f, tsam, nbytes, *outp, inp, f->first);
-        if (f->lastsam) {
-            *outp += f->lastsam << 1;
+        cmd = adpcmDecode(cmd, loader, totalSamples, nbytes, *outp, inp, loader->first);
+        if (loader->lastsam) {
+            *outp += loader->lastsam << 1;
         } else {
             *outp += ADPCMFSIZE << 1;
         }
-        f->lastsam = f->loopStart & 0xF;
-        f->memin = (int)f->table->base + ADPCMFBYTES * ((int)(f->loopStart >> 4) + 1);
-        f->sample = f->loopStart;
-        bEnd = *outp;
+        loader->lastsam = loader->loopStart & 0xF;
+        loader->memin = (int)loader->table->base + ADPCMFBYTES * ((int)(loader->loopStart >> 4) + 1);
+        loader->sample = loader->loopStart;
+        outEnd = *outp;
 
+        /* Decode each repeat separately and append just the requested samples. */
         while (outCount > nSam) {
             outCount -= nSam;
-            op = (bEnd + ((nframes + 1) << 5)) & ~0x1F;
-            bEnd += nSam << 1;
-            if (f->loopCount != -1 && f->loopCount != 0) {
-                f->loopCount--;
+            decodeOffset = (outEnd + ((nframes + 1) << 5)) & ~0x1F;
+            outEnd += nSam << 1;
+            if (loader->loopCount != LOOP_FOREVER && loader->loopCount != 0) {
+                loader->loopCount--;
             }
-            if (outCount < f->loopEnd - f->loopStart) {
+            if (outCount < loader->loopEnd - loader->loopStart) {
                 nSam = outCount;
             } else {
-                nSam = f->loopEnd - f->loopStart;
+                nSam = loader->loopEnd - loader->loopStart;
             }
-            tsam = nSam - ADPCMFSIZE + f->lastsam;
-            if (tsam < 0) {
-                tsam = 0;
+            totalSamples = nSam - ADPCMFSIZE + loader->lastsam;
+            if (totalSamples < 0) {
+                totalSamples = 0;
             }
-            nframes = (tsam + ADPCMFSIZE - 1) >> 4;
+            nframes = (totalSamples + ADPCMFSIZE - 1) >> 4;
             nbytes = nframes * ADPCMFBYTES;
-            ptr = func_800C64C0(ptr, f, tsam, nbytes, op, inp, f->first | A_LOOP);
-            aDMEMMove(ptr++, op + (f->lastsam << 1), bEnd, nSam << 1);
+            cmd = adpcmDecode(cmd, loader, totalSamples, nbytes, decodeOffset, inp, loader->first | A_LOOP);
+            aDMEMMove(cmd++, decodeOffset + (loader->lastsam << 1), outEnd, nSam << 1);
         }
-        f->lastsam = (outCount + f->lastsam) & 0xF;
-        f->sample += outCount;
-        f->memin += ADPCMFBYTES * nframes;
-        return ptr;
+        loader->lastsam = (outCount + loader->lastsam) & 0xF;
+        loader->sample += outCount;
+        loader->memin += ADPCMFBYTES * nframes;
+        return cmd;
     }
 
-    overFlow = f->memin + nbytes - (int)f->table->base - f->table->len;
+    /* Limit the compressed input to the bytes left in the wave table. */
+    overFlow = loader->memin + nbytes - (int)loader->table->base - loader->table->len;
     if (overFlow < 0) {
         overFlow = 0;
     }
@@ -233,65 +237,68 @@ Acmd *func_800C65EC(void *filter, short *outp, int outCount, int sampleOffset, A
     nbytes -= overFlow;
     if (nOver - (nOver & 0xF) < outCount) {
         decoded = 1;
-        ptr = func_800C64C0(ptr, f, nSam - nOver, nbytes, *outp, inp, f->first);
-        if (f->lastsam) {
-            *outp += f->lastsam << 1;
+        cmd = adpcmDecode(cmd, loader, nSam - nOver, nbytes, *outp, inp, loader->first);
+        if (loader->lastsam) {
+            *outp += loader->lastsam << 1;
         } else {
             *outp += ADPCMFSIZE << 1;
         }
-        f->lastsam = (outCount + f->lastsam) & 0xF;
-        f->sample += outCount;
-        f->memin += ADPCMFBYTES * nframes;
+        loader->lastsam = (outCount + loader->lastsam) & 0xF;
+        loader->sample += outCount;
+        loader->memin += ADPCMFBYTES * nframes;
     } else {
-        f->lastsam = 0;
-        f->memin += ADPCMFBYTES * nframes;
+        loader->lastsam = 0;
+        loader->memin += ADPCMFBYTES * nframes;
     }
 
+    /* Fill any missing samples with silence. */
     if (nOver) {
-        f->lastsam = 0;
+        loader->lastsam = 0;
         if (decoded) {
             startZero = (nLeft + nSam - nOver) << 1;
         } else {
             startZero = 0;
         }
-        aClearBuffer(ptr++, startZero + *outp, nOver << 1);
+        aClearBuffer(cmd++, startZero + *outp, nOver << 1);
     }
-    return ptr;
+    return cmd;
 }
 
-int func_800C5F40(void *filter, int paramID, void *param)
+/* Sets the wave table and selects ADPCM or raw 16-bit loading, or resets playback position. */
+int loadFilterSetParameter(void *filter, int paramID, void *param)
 {
-    ALLoadFilter *a = (ALLoadFilter *)filter;
-    ALFilter *f = (ALFilter *)filter;
+    ALLoadFilter *loader = (ALLoadFilter *)filter;
+    ALFilter *baseFilter = (ALFilter *)filter;
 
     switch (paramID) {
         case AL_FILTER_SET_WAVETABLE:
-            a->table = (ALWaveTable *)param;
-            a->memin = (int)a->table->base;
-            a->sample = 0;
-            switch (a->table->type) {
+            loader->table = (ALWaveTable *)param;
+            loader->memin = (int)loader->table->base;
+            loader->sample = 0;
+            switch (loader->table->type) {
                 case AL_ADPCM_WAVE:
-                    f->handler = func_800C65EC;
-                    a->table->len = (a->table->len / 9) * 9;
-                    a->bookSize = 2 * a->table->waveInfo.adpcmWave.book->order *
-                                  a->table->waveInfo.adpcmWave.book->npredictors * 8;
-                    if (a->table->waveInfo.adpcmWave.loop) {
-                        a->loopStart = a->table->waveInfo.adpcmWave.loop->start;
-                        a->loopEnd = a->table->waveInfo.adpcmWave.loop->end;
-                        a->loopCount = a->table->waveInfo.adpcmWave.loop->count;
-                        func_800CDAD0(a->table->waveInfo.adpcmWave.loop->state, a->lstate, 0x20);
+                    baseFilter->handler = loadFilterRenderAdpcm;
+                    loader->table->len = (loader->table->len / ADPCMFBYTES) * ADPCMFBYTES;
+                    loader->bookSize = 2 * loader->table->waveInfo.adpcmWave.book->order *
+                                       loader->table->waveInfo.adpcmWave.book->npredictors * 8;
+                    if (loader->table->waveInfo.adpcmWave.loop) {
+                        loader->loopStart = loader->table->waveInfo.adpcmWave.loop->start;
+                        loader->loopEnd = loader->table->waveInfo.adpcmWave.loop->end;
+                        loader->loopCount = loader->table->waveInfo.adpcmWave.loop->count;
+                        audioCopyBytes(loader->table->waveInfo.adpcmWave.loop->state,
+                                       loader->lstate, ADPCM_STATE_BYTES);
                     } else {
-                        a->loopStart = a->loopEnd = a->loopCount = 0;
+                        loader->loopStart = loader->loopEnd = loader->loopCount = 0;
                     }
                     break;
                 case AL_RAW16_WAVE:
-                    f->handler = func_800C6114;
-                    if (a->table->waveInfo.rawWave.loop) {
-                        a->loopStart = a->table->waveInfo.rawWave.loop->start;
-                        a->loopEnd = a->table->waveInfo.rawWave.loop->end;
-                        a->loopCount = a->table->waveInfo.rawWave.loop->count;
+                    baseFilter->handler = loadFilterRenderRaw;
+                    if (loader->table->waveInfo.rawWave.loop) {
+                        loader->loopStart = loader->table->waveInfo.rawWave.loop->start;
+                        loader->loopEnd = loader->table->waveInfo.rawWave.loop->end;
+                        loader->loopCount = loader->table->waveInfo.rawWave.loop->count;
                     } else {
-                        a->loopStart = a->loopEnd = a->loopCount = 0;
+                        loader->loopStart = loader->loopEnd = loader->loopCount = 0;
                     }
                     break;
                 default:
@@ -299,18 +306,18 @@ int func_800C5F40(void *filter, int paramID, void *param)
             }
             break;
         case AL_FILTER_RESET:
-            a->lastsam = 0;
-            a->first = 1;
-            a->sample = 0;
-            if (a->table) {
-                a->memin = (int)a->table->base;
-                if (a->table->type == AL_ADPCM_WAVE) {
-                    if (a->table->waveInfo.adpcmWave.loop) {
-                        a->loopCount = a->table->waveInfo.adpcmWave.loop->count;
+            loader->lastsam = 0;
+            loader->first = A_INIT;
+            loader->sample = 0;
+            if (loader->table) {
+                loader->memin = (int)loader->table->base;
+                if (loader->table->type == AL_ADPCM_WAVE) {
+                    if (loader->table->waveInfo.adpcmWave.loop) {
+                        loader->loopCount = loader->table->waveInfo.adpcmWave.loop->count;
                     }
-                } else if (a->table->type == AL_RAW16_WAVE) {
-                    if (a->table->waveInfo.rawWave.loop) {
-                        a->loopCount = a->table->waveInfo.rawWave.loop->count;
+                } else if (loader->table->type == AL_RAW16_WAVE) {
+                    if (loader->table->waveInfo.rawWave.loop) {
+                        loader->loopCount = loader->table->waveInfo.rawWave.loop->count;
                     }
                 }
             }
@@ -318,4 +325,5 @@ int func_800C5F40(void *filter, int paramID, void *param)
         default:
             break;
     }
+    /* Original PAL omits a return value here. */
 }

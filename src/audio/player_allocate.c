@@ -2,22 +2,23 @@
 
 /* guess: the file name. PAL has padding on both sides of this function. */
 
-short func_800BFCB0(ALSndPlayer *sndp, ALSound *sound)
+/* Allocates a sound slot for sound with default playback settings and returns its index, or NO_SOUND_SLOT if full. */
+short soundPlayerAllocate(ALSndPlayer *player, ALSound *sound)
 {
     short i;
-    ALSoundState *sState = sndp->sndState;
+    ALSoundState *states = player->sndState;
 
-    for (i = 0; i < sndp->maxSounds; i++) {
-        if (sState[i].sound == 0) {
-            sState[i].sound = sound;
-            sState[i].priority = 5;
-            sState[i].state = 0;
-            sState[i].pitch = 1.0f;
-            sState[i].pan = 64;
-            sState[i].fxMix = 0;
-            sState[i].vol = (short)(32767 * sound->sampleVolume / 127);
+    for (i = 0; i < player->maxSounds; i++) {
+        if (states[i].sound == 0) {
+            states[i].sound = sound;
+            states[i].priority = 5;
+            states[i].state = PLAYBACK_STOPPED;
+            states[i].pitch = 1.0f;
+            states[i].pan = 64;
+            states[i].fxMix = 0;
+            states[i].vol = (short)(32767 * sound->sampleVolume / 127);
             return i;
         }
     }
-    return -1;
+    return NO_SOUND_SLOT;
 }

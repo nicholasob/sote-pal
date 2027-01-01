@@ -3,6 +3,7 @@ from pathlib import Path
 import struct
 import tempfile
 
+import quotes
 from rom import BOOT, BUILD, ROOT
 
 
@@ -37,7 +38,7 @@ def relocation_controls():
         def test(name, code, words, file, kind, base, expected="", size=16, prefix=None,
                  extra=None, symbols=None, whole=False):
             nonlocal failures, positives
-            source.write_text(code, newline="\n")
+            source.write_text(quotes.named(code), newline="\n")
             item = Item(f"func_{pc:08X}", pc, len(words) * 4, file, name)
             struct.pack_into(f">{len(words)}I", image, pc - BOOT, *words)
             sections = {(file, kind): (base, size)} if kind else {}
@@ -311,7 +312,7 @@ def relocation_controls():
              symbols={"g": 0x80002100})
         test("f", msg + "double f(double x) { return x + 1.23456789; }\n",
              (0x3C01800F, 0xC425A1B0, 0xC424A1B4, 0x03E00008, 0x46246000),
-             "src/os/pfs.c", ".rodata", table, size=8, prefix=(strings, 12))
+             "src/os/pak_id.c", ".rodata", table, size=8, prefix=(strings, 12))
         image[table - BOOT + 7] ^= 1
         test("f", arg, call, file, ".rodata", table, "literal differs at 800EA1B7",
              size=8, prefix=(strings, 12), symbols={"g": 0x80002100})

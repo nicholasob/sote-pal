@@ -1,3 +1,6 @@
+#include "controller.h"
+#include "device.h"
+#include "memory.h"
 #include "processor.h"
 
 /* guess: serial interface (SI) registers. */
@@ -7,28 +10,23 @@
 #define PIF_RAM 0x1FC007C0
 #define PIF_RAM_SIZE 64
 
-#define DMA_READ 0
-#define DMA_WRITE 1
-
-extern unsigned int func_800BEBC0(void *address);
-extern int func_800CEC20(void);
-
-int func_800CA8D0(int direction, void *buffer)
+/* Starts a 64-byte DMA transfer between DRAM and PIF RAM, managing data cache. */
+int serialStartDma(int direction, void *buffer)
 {
-    if (func_800CEC20()) {
+    if (serialIsBusy()) {
         return -1;
     }
     if (direction == DMA_WRITE) {
-        func_800C2010(buffer, PIF_RAM_SIZE);
+        cacheWriteBackData(buffer, PIF_RAM_SIZE);
     }
-    SI_DRAM_ADDR_REG = func_800BEBC0(buffer);
+    SI_DRAM_ADDR_REG = addressToPhysical(buffer);
     if (direction == DMA_READ) {
         SI_PIF_READ_REG = PIF_RAM;
     } else {
         SI_PIF_WRITE_REG = PIF_RAM;
     }
     if (direction == DMA_READ) {
-        func_800BE520(buffer, PIF_RAM_SIZE);
+        cacheInvalidateData(buffer, PIF_RAM_SIZE);
     }
     return 0;
 }

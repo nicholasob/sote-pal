@@ -1,33 +1,32 @@
 #include "mixer.h"
 
-#define AL_MAIN_L_OUT 0x440
-#define AL_MAIN_R_OUT 0x580
-
-Acmd *func_800C7B34(void *filter, short *outp, int outCount, int sampleOffset, Acmd *p)
+/* Runs the upstream filter, interleaves left and right main buffers, and saves them to memory. */
+Acmd *audioSaveRender(void *filter, short *outp, int outCount, int sampleOffset, Acmd *cmdList)
 {
-    Acmd *ptr = p;
-    ALSave *f = (ALSave *)filter;
-    ALFilter *output = f->filter.source;
+    Acmd *ptr = cmdList;
+    ALSave *save = (ALSave *)filter;
+    ALFilter *source = save->filter.source;
 
-    ptr = (output->handler)(output, outp, outCount, sampleOffset, ptr);
+    ptr = (source->handler)(source, outp, outCount, sampleOffset, ptr);
 
     aSetBuffer(ptr++, 0, 0, 0, outCount << 1);
     aInterleave(ptr++, AL_MAIN_L_OUT, AL_MAIN_R_OUT);
     aSetBuffer(ptr++, 0, 0, 0, outCount << 2);
-    aSaveBuffer(ptr++, f->dramout);
+    aSaveBuffer(ptr++, save->dramout);
     return ptr;
 }
 
-int func_800C7B00(void *filter, int paramID, void *param)
+/* Sets the upstream source filter or destination buffer address of the save filter. */
+int audioSaveSetParameter(void *filter, int paramID, void *param)
 {
-    ALSave *f = filter;
+    ALSave *save = filter;
 
     switch (paramID) {
         case AL_FILTER_SET_SOURCE:
-            f->filter.source = param;
+            save->filter.source = param;
             break;
         case AL_FILTER_SET_DRAM:
-            f->dramout = (int)param;
+            save->dramout = (int)param;
             break;
         default:
             break;

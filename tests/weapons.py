@@ -132,7 +132,7 @@ def exercise_kind2(results, sections):
     if patr_msgs or outr_msgs or sound3d:
         raise ValueError(f"unexpected hit at boundary: patr={patr_msgs} outr={outr_msgs} sfx={sound3d}")
 
-    # A non-solid OutR (LIST_SOLID clear) at distance 0 must also miss.
+    # A non-solid OutR (ACTOR_SOLID clear) at distance 0 must also miss.
     mem.store(outr_list + 4, "I", 1)
     mem.store(outr_actor + 0x50, "3f", 10.0, 40.0, 50.0)
     call(MISSILE_LATE, missile, writable=((missile, 0xAC),))

@@ -1,20 +1,18 @@
 #include "device.h"
 
 /* guess: the file name. PAL has padding on both sides of this function. */
-extern DeviceManager D_800E91E0;
-extern OSMesgQueue *func_800C4A60(void);
-extern int func_800C4910(OSMesgQueue *mq, OSMesg msg, int flags);
 
-int func_800BE5D0(OSIoMesg *request, int priority, int direction, unsigned int devAddr,
-                  void *dramAddr, unsigned int size, OSMesgQueue *returnQueue)
+/* Submits an asynchronous cartridge DMA transfer request to the cartridge manager. */
+int cartStartDma(OSIoMesg *request, int priority, int direction, unsigned int devAddr,
+                 void *dramAddr, unsigned int size, OSMesgQueue *returnQueue)
 {
     register int result;
     register OSMesgQueue *queue;
 
-    if (!D_800E91E0.active) {
+    if (!gCartManager.active) {
         return -1;
     }
-    if (direction == 0) {
+    if (direction == DMA_READ) {
         request->type = REQUEST_DMA_READ;
     } else {
         request->type = REQUEST_DMA_WRITE;
@@ -25,12 +23,12 @@ int func_800BE5D0(OSIoMesg *request, int priority, int direction, unsigned int d
     request->devAddr = devAddr;
     request->size = size;
 
-    if (priority == 1) {
-        queue = func_800C4A60();
-        result = func_800C4910(queue, request, 0);
+    if (priority == REQUEST_PRIORITY_HIGH) {
+        queue = cartGetCommandQueue();
+        result = messageSendFront(queue, request, QUEUE_NO_WAIT);
     } else {
-        queue = func_800C4A60();
-        result = func_800C4A90(queue, request, 0);
+        queue = cartGetCommandQueue();
+        result = messageSend(queue, request, QUEUE_NO_WAIT);
     }
     return result;
 }

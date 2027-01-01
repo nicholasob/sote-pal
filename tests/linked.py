@@ -1,13 +1,13 @@
 """Check gaps, aliases, relocations and a MIPS III calling convention."""
 from io import BytesIO
 import struct
-from elftools.elf.elffile import ELFFile
-import unicorn as uc
 
+import unicorn as uc
 from unicorn import mips_const as reg
 from rebuild import build_elf, load_elf, verified_image
 from resources import GUARD, OUTPUT, RAM, STACK, STOP, machine
 from rom import BOOT
+from variables import ELFFile
 
 
 def boot_image(results, sections, items, memory, routines, helpers, *, objects=(), code_slices=()):
@@ -247,10 +247,12 @@ def elf_boundaries():
     """Alignment in the rebuilt file carries no data. BSS belongs in RAM after the image."""
     from check import Item, Result
     from sections import DataObject
+    from variables import source_name
 
     file = "src/a.c"
     base, pool = 0x80019210, 0x800EC000
-    item = Item("func_80019210", base, 4, file, "sample")
+    # The letters fill up the name of the variable, so that a gap follows the string table.
+    item = Item("func_80019210", base, 4, file, "sample" + "e" * (-2 - len(source_name("D_800EFD00")) & 3))
 
     def sample(bss):
         labels = (DataObject(f"D_{bss:08X}", bss, 12, ".bss", False),)

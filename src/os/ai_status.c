@@ -1,10 +1,9 @@
-/* guess: file and register name. PAL has padding behind this function. In front there is none, so it
- * could also end initialize.c, but it shares nothing with that file. */
-#include "task.h"
+/* guess: file name. PAL has padding behind this function. In front there is none, so it
+ * could also end system_init.c, but it shares nothing with that file. */
+#include "device.h"
 
-#define AI_STATUS_REG (*(volatile unsigned int *)0xA450000C)
-
-unsigned int func_800C08C0(void)
+/* Reads the hardware audio interface status register at 0xA450000C. */
+unsigned int audioGetStatus(void)
 {
-    return AI_STATUS_REG;
+    return AUDIO_STATUS_REG;
 }

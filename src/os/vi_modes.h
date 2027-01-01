@@ -3,6 +3,23 @@
 
 #include "video.h"
 
+/* Hardware video interface (VI) registers. */
+#define VI_REG(offset) (*(volatile unsigned int *)(0xA4400000 + (offset)))
+#define VI_CONTROL_REG VI_REG(0x00)
+#define VI_ORIGIN_REG VI_REG(0x04)
+#define VI_WIDTH_REG VI_REG(0x08)
+#define VI_INTERRUPT_REG VI_REG(0x0C)
+#define VI_CURRENT_REG VI_REG(0x10)
+#define VI_BURST_REG VI_REG(0x14)
+#define VI_V_SYNC_REG VI_REG(0x18)
+#define VI_H_SYNC_REG VI_REG(0x1C)
+#define VI_LEAP_REG VI_REG(0x20)
+#define VI_H_START_REG VI_REG(0x24)
+#define VI_V_START_REG VI_REG(0x28)
+#define VI_V_BURST_REG VI_REG(0x2C)
+#define VI_X_SCALE_REG VI_REG(0x30)
+#define VI_Y_SCALE_REG VI_REG(0x34)
+
 /* guess: the first 14 types use NTSC timing. PAL repeats their layouts.
  * A field begins one row into the picture, or two rows for the second
  * field of a high resolution mode. The scales are in units of 1/1024. */

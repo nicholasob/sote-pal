@@ -9,9 +9,9 @@
 .text
 .set noreorder
 .set noat
-.globl func_800C5510
-.ent func_800C5510
-func_800C5510:
+.globl tlbTranslate
+.ent tlbTranslate
+tlbTranslate:
     mfc0    t0, C0_ENTRYHI
     andi    t1, t0, ASID_MASK
     addiu   at, zero, -MIN_PAIR
@@ -66,4 +66,4 @@ restore_asid:
     mtc0    t0, C0_ENTRYHI
     jr      ra
      nop
-.end func_800C5510
+.end tlbTranslate

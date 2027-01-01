@@ -1,16 +1,10 @@
 #ifndef SOTE_TRAIN_H
 #define SOTE_TRAIN_H
 
-#include "actor.h"
-#include "area.h"
 #include "path.h"
 #include "prop.h"
-#include "transform.h"
 
-/*
- * The cars of the train and the guns that ride beside it.
- * guess: all names here.
- */
+/* The cars of the train and the guns that ride beside it. */
 
 /* A 'nois' message to a train trooper. The sender copies the square as
  * one word at 0x800AE43C. The recipient compares it as a float. */
@@ -22,7 +16,7 @@ typedef union TrainNoiseRange {
 typedef struct TrainNoise {
     int kind;
     float *position;
-    TrainNoiseRange range;
+    TrainNoiseRange rangeSquared;
 } TrainNoise;
 
 /* These stand on one line because IDO orders the stores by line. */
@@ -45,7 +39,7 @@ typedef struct Train {
     Mat4 lastInverse;           /* 0x128 */
     float goalSpeed;            /* 0x168 */
     float halfLength;           /* 0x16C */
-    float gap;                  /* 0x170, to the next car */
+    float gap;                  /* 0x170, room before and behind the car */
     short changesSpeed;         /* 0x174, until it reaches goalSpeed */
     short coupling;             /* 0x176, COUPLED_... */
     Prop *frontProp;            /* 0x178, a pickup that rides along */
@@ -53,12 +47,17 @@ typedef struct Train {
     Prop *backProp;             /* 0x188 */
     Vec3 backPlace;             /* 0x18C */
     Area *area;                 /* 0x198 */
-    struct Train *next;         /* 0x19C */
-    struct Train *previous;     /* 0x1A0 */
+    struct Train *next;         /* 0x19C, the car behind this one */
+    struct Train *previous;     /* 0x1A0, the car ahead of it */
 } Train;
 
-#define COUPLED_TO_NEXT -1
-#define COUPLED_TO_PREVIOUS 1
+/* Sentinel for TrainStart.index/next/previous, GunTrigger.car, and TrainTroop.car. */
+#define NO_CAR -1
+
+/* Values of Train.coupling and TrainStart.coupling */
+#define COUPLED_TO_NEXT -1      /* follows train->next at its speed and keeps the gap */
+#define COUPLED_NONE 0          /* runs independently */
+#define COUPLED_TO_PREVIOUS 1   /* follows train->previous at its speed and keeps the gap */
 
 /* How a car starts. A list ends with the index -1. */
 typedef struct TrainStart {
@@ -97,9 +96,9 @@ typedef struct TrainGun {
     float rise;                 /* 0xB4 */
     Vec3 muzzle;                /* 0xB8 */
     Vec3 offset;                /* 0xC4, from the path */
-    Vec3 carrierPlace;          /* 0xD0, where the gun stays beside its carrier */
-    PathFollower *carrierPath;  /* 0xDC */
-    PathFollower *trigger;      /* 0xE0, its place on the path starts and stops the gun */
+    Vec3 playerOffset;          /* 0xD0, where the gun stays, from the player */
+    PathFollower *carPath;      /* 0xDC, of a car, whose speed the gun takes over */
+    PathFollower *trigger;      /* 0xE0, of a car. Its place on the path starts and stops the gun */
     int startPoint;             /* 0xE4 */
     int stopPoint;              /* 0xE8, or -1 */
     float startT;               /* 0xEC */
@@ -112,80 +111,39 @@ typedef struct TrainGun {
     Mat4 base;                  /* 0x108, on the path */
     Mat4 barrel;                /* 0x148, relative to matrix */
     Actor *target;              /* 0x188 */
-    Actor *carrier;             /* 0x18C */
+    Actor *player;              /* 0x18C, 'HumT', for GUN_WITH_PLAYER */
     Area *area;                 /* 0x190 */
     Node *node;                 /* 0x194 */
     Node *barrelNode;           /* 0x198 */
 } TrainGun;
 
-/* Bits of TrainGun.options. The low two bits are the row of the tables. */
+/* Bits of TrainGun.options. The low two bits index gTrainGunSpreads and gTrainGunTurnRates. */
 #define GUN_SKILL 3
-#define GUN_RISES 4
-#define GUN_FIXED 8
+#define GUN_RISES 4             /* barrel pitches up and down toward the target */
+#define GUN_FIXED 8             /* barrel aims straight ahead instead of tracking target */
 #define GUN_HIDDEN 0x10         /* its area is not shown */
-#define GUN_PAUSED 0x20
-#define GUN_WAITS 0x40          /* for the trigger */
-#define GUN_DEAD 0x80
-#define GUN_ON_PATH 0x100
-#define GUN_WITH_CARRIER 0x200
-#define GUN_STOPS 0x400
+#define GUN_PAUSED 0x20         /* stopped by MESSAGE_STOP until MESSAGE_START */
+#define GUN_WAITS 0x40          /* waits for the trigger car to reach startPoint and startT */
+#define GUN_DEAD 0x80           /* destroyed or absent on this difficulty */
+#define GUN_ON_PATH 0x100       /* advances along its own path */
+#define GUN_WITH_PLAYER 0x200   /* adjusts path speed to stay beside the player */
+#define GUN_STOPS 0x400         /* brakes to a halt, because the trigger has reached stopPoint */
 
-/* Follows another actor. No code of the main program refers to its functions. */
-typedef struct Chaser {
-    int kind;
-    short id;
-    short flags;
-    Pose pose;                  /* 0x08 */
-    Mat4 matrix;                /* 0x20 */
-    float distance;             /* 0x60, to keep */
-    float speed;                /* 0x64 */
-    int unk68;
-    float acceleration;         /* 0x6C */
-    int unk70;
-    Vec3 goal;                  /* 0x74, in the frame before */
-    Vec3 turnSpeed;             /* 0x80 */
-    Actor *target;              /* 0x8C */
-    Vec3 offset;                /* 0x90, added to the target */
-    short options;              /* 0x9C, CHASER_... */
-    Node *node;                 /* 0xA0 */
-} Chaser;
+extern TrainStart *gTrainStarts[];  /* one list per start */
+extern int gTrainResetting;         /* set while the train is put in place */
+extern float gTrainGunSpreads[];    /* how badly the guns aim */
+extern float gTrainGunTurnRates[];  /* how fast they turn */
+extern Train *gTrains;
 
-#define CHASER_LEVEL 1          /* does not take over the last angle */
-#define CHASER_LOCKED 2         /* waits until the target is near */
-#define CHASER_NEAR 4           /* waits until the target is far */
-#define CHASER_SMOOTH 8
-
-typedef struct ValueMessage {
-    int kind;
-    int value;
-} ValueMessage;
-
-typedef struct FloatMessage {
-    int kind;
-    float values[3];
-} FloatMessage;
-
-typedef struct VectorMessage {
-    int kind;
-    float *vector;
-} VectorMessage;
-
-extern float D_800E3260;            /* limit for CHASER_LOCKED and CHASER_NEAR */
-extern TrainStart *D_800E5E84[];    /* one list per start */
-extern int D_800E5EA8;              /* set while the train is put in place */
-extern float D_800E5EB0[];          /* how badly the guns aim */
-extern float D_800E5EC0[];          /* how fast they turn */
-extern ActorList D_801144F8;
-extern Train *D_80114520;
-
-void func_800A2E70(int start);
-void func_800A30D0(Train *train);
-int func_800A383C(int index, Vec3 ground, const Vec3 point, const Vec3 from, Vec3 moved, Vec3 turned);
-int func_800A3A80(int index, Vec3 ground, const Vec3 point, Vec3 moved, Vec3 turned);
-int func_800A3DA8(int index, Vec3 center, float radius);
-int func_800A3EF4(Vec3 center, float radius);
-void func_800A3F80(TrainGun *gun);
-void func_800A43A8(TrainGun *gun);
-void func_800A4CDC(TrainGun *gun);
+void trainReset(int start);
+void trainUpdateLate(Train *train);
+int trainFindCarGround(int index, Vec3 ground, const Vec3 point, const Vec3 from, Vec3 moved, Vec3 turned);
+int trainFindGround(int index, Vec3 ground, const Vec3 point, Vec3 moved, Vec3 turned);
+int trainPushSphere(int index, Vec3 center, float radius);
+int trainPushSphereFirst(Vec3 center, float radius);
+void trainGunAim(TrainGun *gun);
+void trainGunFire(TrainGun *gun);
+void trainGunReset(TrainGun *gun);
+void targetHurtCrossing(const Vec3 start, const Vec3 end, Area *area, Actor *actor);
 
 #endif

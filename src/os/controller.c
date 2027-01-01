@@ -1,18 +1,20 @@
 #include "controller.h"
-#include "timer.h"
+#include "device.h"
+#include "eeprom.h"
 
 #define POWER_UP_USEC 500000
 
-PifMemory D_80197BD0;
-unsigned char D_80197C10;
-unsigned char D_80197C11;
-OSTimer D_80197C18;
-OSMesgQueue D_80197C38;
-OSMesg D_80197C50[1];
+PifMemory gControllerBuffer;    /* 64-byte PIF command and response buffer for controller queries and reads */
+unsigned char gSerialPacketCommand; /* COMMAND_READ or COMMAND_STATUS: still in the PIF, can be used again */
+unsigned char gControllerPortCount; /* number of controller ports polled per serial packet (up to 4) */
+OSTimer gSerialDelayTimer;          /* timer used to wait 12 ms between consecutive EEPROM block transfers */
+OSMesgQueue gSerialDelayQueue;      /* message queue waited on by EEPROM transfers for timer completion */
+OSMesg gSerialDelayMessages[1];
 
-int D_800E9200 = 0; /* guess: controllers were initialized */
+int gControllersInitialized = 0; /* nonzero after controllerInit has run once */
 
-int func_800C2100(OSMesgQueue *queue, unsigned char *present, ControllerStatus *status)
+/* Waits for power-up, probes all controller ports and initializes serial bus queues. */
+int controllerInit(OSMesgQueue *queue, unsigned char *present, ControllerStatus *status)
 {
     OSMesg message;
     int result = 0;
@@ -20,32 +22,33 @@ int func_800C2100(OSMesgQueue *queue, unsigned char *present, ControllerStatus *
     OSTimer timer;
     OSMesgQueue timerQueue;
 
-    if (D_800E9200) {
+    if (gControllersInitialized) {
         return 0;
     }
-    D_800E9200 = 1;
+    gControllersInitialized = 1;
 
-    now = func_800CB6A0();
+    now = timerGetTime();
     if (now < USEC_TO_CYCLES(POWER_UP_USEC)) {
-        func_800BE940(&timerQueue, &message, 1);
-        func_800CA250(&timer, USEC_TO_CYCLES(POWER_UP_USEC) - now, 0, &timerQueue, &message);
-        func_800BE6E0(&timerQueue, &message, 1);
+        messageQueueInit(&timerQueue, &message, 1);
+        timerStart(&timer, USEC_TO_CYCLES(POWER_UP_USEC) - now, 0, &timerQueue, &message);
+        messageReceive(&timerQueue, &message, QUEUE_WAIT);
     }
 
-    D_80197C11 = MAX_CONTROLLERS;
-    func_800C23CC(COMMAND_RESET);
-    result = func_800CA8D0(DMA_WRITE, &D_80197BD0);
-    func_800BE6E0(queue, &message, 1);
-    result = func_800CA8D0(DMA_READ, &D_80197BD0);
-    func_800BE6E0(queue, &message, 1);
-    func_800C22FC(present, status);
-    D_80197C10 = COMMAND_RESET;
-    func_800CA810();
-    func_800BE940(&D_80197C38, D_80197C50, 1);
+    gControllerPortCount = MAX_CONTROLLERS;
+    controllerBuildStatusPacket(COMMAND_RESET);
+    result = serialStartDma(DMA_WRITE, &gControllerBuffer);
+    messageReceive(queue, &message, QUEUE_WAIT);
+    result = serialStartDma(DMA_READ, &gControllerBuffer);
+    messageReceive(queue, &message, QUEUE_WAIT);
+    controllerParseStatus(present, status);
+    gSerialPacketCommand = COMMAND_RESET;
+    serialAccessInit();
+    messageQueueInit(&gSerialDelayQueue, gSerialDelayMessages, 1);
     return result;
 }
 
-void func_800C22FC(unsigned char *present, ControllerStatus *status)
+/* Unpacks controller status replies from gControllerBuffer and sets the present bitmask. */
+void controllerParseStatus(unsigned char *present, ControllerStatus *status)
 {
     unsigned char *channel;
     StatusFormat format;
@@ -53,8 +56,8 @@ void func_800C22FC(unsigned char *present, ControllerStatus *status)
     unsigned char bits;
 
     bits = 0;
-    channel = (unsigned char *)&D_80197BD0;
-    for (i = 0; i < D_80197C11; i++, channel += sizeof(StatusFormat), status++) {
+    channel = (unsigned char *)&gControllerBuffer;
+    for (i = 0; i < gControllerPortCount; i++, channel += sizeof(StatusFormat), status++) {
         format = *(StatusFormat *)channel;
         status->error = CHANNEL_ERROR(format);
         if (status->error == 0) {
@@ -67,26 +70,27 @@ void func_800C22FC(unsigned char *present, ControllerStatus *status)
     *present = bits;
 }
 
-void func_800C23CC(unsigned char command)
+/* Fills gControllerBuffer with a PIF status or reset command for each polled port. */
+void controllerBuildStatusPacket(unsigned char command)
 {
     unsigned char *channel;
     StatusFormat format;
     int i;
 
     for (i = 0; i < PIF_WORDS; i++) {
-        D_80197BD0.words[i] = 0;
+        gControllerBuffer.words[i] = 0;
     }
-    D_80197BD0.packet.control = 1;
-    channel = (unsigned char *)&D_80197BD0;
-    format.align = 0xFF;
-    format.sendSize = 1;
-    format.receiveSize = 3;
+    gControllerBuffer.packet.control = PIF_CONTROL_EXECUTE;
+    channel = (unsigned char *)&gControllerBuffer;
+    format.align = PIF_FILL_BYTE;
+    format.sendSize = STATUS_SEND_BYTES;
+    format.receiveSize = STATUS_RECV_BYTES;
     format.command = command;
-    format.typeLow = 0xFF;
-    format.typeHigh = 0xFF;
-    format.status = 0xFF;
-    format.pad = 0xFF;
-    for (i = 0; i < D_80197C11; i++) {
+    format.typeLow = PIF_FILL_BYTE;
+    format.typeHigh = PIF_FILL_BYTE;
+    format.status = PIF_FILL_BYTE;
+    format.pad = PIF_FILL_BYTE;
+    for (i = 0; i < gControllerPortCount; i++) {
         *(StatusFormat *)channel = format;
         channel += sizeof(StatusFormat);
     }

@@ -19,7 +19,28 @@ typedef struct {
     OSMesg message;
 } EventState;
 
-extern EventState D_80195730[16];
+extern EventState gEvents[16];
+
+/* flags of messageSend, messageSendFront and messageReceive: whether to wait for room, or for a message. */
+#define QUEUE_NO_WAIT 0
+#define QUEUE_WAIT 1
+
+/* System event indices registered in gEvents and posted by exceptionHandler. */
+#define EVENT_SOFT0 0
+#define EVENT_SOFT1 1
+#define EVENT_CART 2
+#define EVENT_COUNTER 3
+#define EVENT_SP_TASK 4
+#define EVENT_SI 5
+#define EVENT_AI 6
+#define EVENT_VI 7
+#define EVENT_PI 8
+#define EVENT_DP 9
+#define EVENT_BREAKPOINT 10
+#define EVENT_SP_OTHER 11
+#define EVENT_FAULT 12
+#define EVENT_RESET 14
+#define EVENT_DEBUG_WRITE 15
 
 /* guess: the shared end marker stores only the first two thread fields.
  * Empty queues and both initial thread lists point here. */
@@ -28,12 +49,13 @@ typedef struct {
     int priority;
 } ThreadTail;
 
-extern ThreadTail D_800E9AD0;
+extern ThreadTail gThreadQueueSentinel;
 
-void func_800BE940(OSMesgQueue *mq, OSMesg *msg, int msgCount);
-int func_800C4A90(OSMesgQueue *mq, OSMesg msg, int flags);
-int func_800BE6E0(OSMesgQueue *mq, OSMesg *msg, int flags);
-void func_800C0950(int event, OSMesgQueue *queue, OSMesg msg);
-void func_800C51B8(unsigned int offset);
+void messageQueueInit(OSMesgQueue *mq, OSMesg *msg, int msgCount);
+int messageSend(OSMesgQueue *mq, OSMesg msg, int flags);
+int messageSendFront(OSMesgQueue *mq, OSMesg msg, int flags);
+int messageReceive(OSMesgQueue *mq, OSMesg *msg, int flags);
+void eventSetMessage(int event, OSMesgQueue *queue, OSMesg msg);
+void eventPost(unsigned int offset);
 
 #endif

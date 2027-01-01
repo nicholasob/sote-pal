@@ -1,19 +1,18 @@
 #include "registers.h"
 
 /* The exception handler and the two thread switches, 0x800C4C60..0x800C54D0.
- * exception.c, event_post.c and queue_ops.c hold the C models.
+ * exception.c, event_post.c and thread_queue_insert.c hold the C models.
  *
- * The PAL instructions run on the registers of the interrupted
- * thread without a stack frame, uses k0, k1 and the control registers, and
- * branches from one routine into another.
+ * The handler uses the interrupted thread's registers without a stack frame.
+ * It uses k0, k1 and the control registers and branches between routines.
  *
  * Registers used while handling an exception
  *   k0  record of the interrupted thread
  *   k1  its status without EXL and IE
  *   t0  Cause
  *   s0  interrupts that are enabled, pending and not handled yet
- *   s1  the same for the devices behind the RCP interrupt
- *   s2  return address of func_800C51B8
+ *   s1  pending RCP device bits still to process
+ *   s2  return address of eventPost
  *
  * An instruction in a delay slot has one more space in front.
  *
@@ -73,9 +72,9 @@
 #define THREAD_RUNNABLE 2
 #define THREAD_RUNNING  4
 
-/* guess: what the two values of T_FLAGS mean, from the paths that set them. */
-#define STOP_BREAKPOINT 1
-#define STOP_FAULT      2
+/* A breakpoint sets a flag but leaves the thread runnable. A fault stops it. */
+#define THREAD_FLAG_BREAKPOINT 1
+#define THREAD_FLAG_FAULT      2
 
 /* Message queue and event entry, OSMesgQueue and EventState in queue.h. */
 #define Q_MTQUEUE       0x00
@@ -87,10 +86,10 @@
 #define E_MESSAGE       0x04
 #define ENTRY_SIZE      8
 
-/* guess: D_800E9AF0 has one callback for each interrupt. Only this is used. */
+/* guess: gInterruptCallbacks has one callback for each interrupt. Only this is used. */
 #define CALLBACK_CART   (1 * 4)
 
-/* guess: event names, from the interrupt that posts each number. */
+/* Event indices match queue.h. */
 #define EVENT_SOFT0         0
 #define EVENT_SOFT1         1
 #define EVENT_CART          2
@@ -132,7 +131,7 @@
 #define IP_COUNTER      0x8000
 #define IP_ALL          0xFF00
 
-/* Device registers, named as in exception.c. */
+/* Hardware device registers used during exception dispatch. */
 #define SP_STATUS       0xA4040010
 #define MI_MODE         0xA4300000
 #define MI_INTR         0xA4300008
@@ -168,19 +167,19 @@
 .set noreorder
 .set noat
 
-/* Exception entry. func_800C0690 copies these 16 bytes to the four exception
+/* Exception entry. systemInit copies these 16 bytes to the four exception
  * vectors, so the jump needs the full address. */
-.globl func_800C4C60
-.ent func_800C4C60
-func_800C4C60:
+.globl exceptionHandler
+.ent exceptionHandler
+exceptionHandler:
     la      k0, handler
     jr      k0
      nop
 
-/* Save a few registers to work with, for now in the scratch record D_80197E60.
+/* Save a few registers to work with, for now in the scratch record gDebugContext.
  * With EXL and IE both clear, no interrupt comes in until a thread continues. */
 handler:
-    la      k0, D_80197E60
+    la      k0, gDebugContext
     sd      at, T_AT(k0)
     mfc0    k1, C0_STATUS
     sw      k1, T_STATUS(k0)
@@ -203,27 +202,27 @@ handler:
     beqz    t2, tryDebugWrite
      nop
     li      t1, 1
-    lui     at, %hi(D_800E9B04)
+    lui     at, %hi(gDebugReadPending)
     b       saveRegisters
-     sw     t1, %lo(D_800E9B04)(at)
+     sw     t1, %lo(gDebugReadPending)(at)
 tryDebugWrite:
     andi    t2, t1, IP_DEBUG_WRITE
     beqz    t2, useRunningThread
      nop
     li      t1, 1
-    lui     at, %hi(D_800E9B08)
+    lui     at, %hi(gDebugWritePending)
     b       saveRegisters
-     sw     t1, %lo(D_800E9B08)(at)
+     sw     t1, %lo(gDebugWritePending)(at)
 
 /* Everything else goes into the record of the running thread. Clear both
  * flags and move over what the scratch record holds. */
 useRunningThread:
-    lui     at, %hi(D_800E9B04)
-    sw      zero, %lo(D_800E9B04)(at)
-    lui     at, %hi(D_800E9B08)
+    lui     at, %hi(gDebugReadPending)
+    sw      zero, %lo(gDebugReadPending)(at)
+    lui     at, %hi(gDebugWritePending)
     move    t0, k0
-    sw      zero, %lo(D_800E9B08)(at)
-    lw      k0, D_800E9AE0
+    sw      zero, %lo(gDebugWritePending)(at)
+    lw      k0, gRunningThread
     ld      t1, T_AT(t0)
     sd      t1, T_AT(k0)
     ld      t1, T_STATUS(t0)        /* with the old T_PC, replaced below */
@@ -298,38 +297,38 @@ fpuSaved:
     sh      t1, T_STATE(k0)
 
     /* Debug read: acknowledge it, pass the word on and go straight back. */
-    lw      t1, D_800E9B04
+    lw      t1, gDebugReadPending
     beqz    t1, checkWriteFlag
      nop
     lui     t2, HIGH(RDB_READ_INTR)
     sw      zero, LOW(RDB_READ_INTR)(t2)
     lui     a0, HIGH(RDB_DATA)
     addiu   t2, t2, LOW(RDB_READ_INTR)
-    jal     func_800CCA88
+    jal     debugReceivePacket
      lw     a0, LOW(RDB_DATA)(a0)
     b       resumeThread
      nop
 
-    /* Debug write: acknowledge it, post the event if D_800E9EC0 is set, and
-     * count it in D_800E9EC4. */
+    /* Debug write: acknowledge it, post the event if gDebugPostWriteEvent is set, and
+     * count it in gDebugPortFree. */
 checkWriteFlag:
-    lw      t1, D_800E9B08
+    lw      t1, gDebugWritePending
     beqz    t1, decodeCause
      nop
     lui     t2, HIGH(RDB_WRITE_INTR)
     sw      zero, LOW(RDB_WRITE_INTR)(t2)
-    lw      t1, D_800E9EC0
+    lw      t1, gDebugPostWriteEvent
     addiu   t2, t2, LOW(RDB_WRITE_INTR)
     beqz    t1, countDebugWrite
      nop
-    jal     func_800C51B8
+    jal     eventPost
      li     a0, EVENT_DEBUG_WRITE * ENTRY_SIZE
 countDebugWrite:
-    lw      t1, D_800E9EC4
-    lui     at, %hi(D_800E9EC4)
+    lw      t1, gDebugPortFree
+    lui     at, %hi(gDebugPortFree)
     addi    t1, t1, 1               /* traps if the counter overflows */
     b       resumeThread
-     sw     t1, %lo(D_800E9EC4)(at)
+     sw     t1, %lo(gDebugPortFree)(at)
 
 decodeCause:
     andi    t1, t0, CAUSE_CODE
@@ -369,24 +368,24 @@ findHandler:
 counterInterrupt:
     mfc0    t1, C0_COMPARE
     mtc0    t1, C0_COMPARE
-    jal     func_800C51B8
+    jal     eventPost
      li     a0, EVENT_COUNTER * ENTRY_SIZE
     li      at, ~IP_COUNTER
     b       nextInterrupt
      and    s0, s0, at
 
-/* Table entry 0x10. Call the function at index 1 of D_800E9AF0, if any. */
+/* Table entry 0x10. Call the function at index 1 of gInterruptCallbacks, if any. */
 cartInterrupt:
     li      t2, CALLBACK_CART
-    lui     at, %hi(D_800E9AF0)
+    lui     at, %hi(gInterruptCallbacks)
     addu    at, at, t2
-    lw      t2, %lo(D_800E9AF0)(at)
+    lw      t2, %lo(gInterruptCallbacks)(at)
     beqz    t2, noCallback
      nop
     jalr    t2
      nop
 noCallback:
-    jal     func_800C51B8
+    jal     eventPost
      li     a0, EVENT_CART * ENTRY_SIZE
     li      at, ~IP_CART
     b       nextInterrupt
@@ -407,14 +406,14 @@ rcpInterrupt:
     andi    s1, s1, RCP_ALL & ~RCP_SP
     beqz    t4, otherSpInterrupt
      sw     t1, LOW(SP_STATUS)(at)
-    jal     func_800C51B8
+    jal     eventPost
      li     a0, EVENT_SP_TASK * ENTRY_SIZE
     beqz    s1, rcpDone
      nop
     b       testVi
      nop
 otherSpInterrupt:
-    jal     func_800C51B8
+    jal     eventPost
      li     a0, EVENT_SP_OTHER * ENTRY_SIZE
     beqz    s1, rcpDone
      nop
@@ -424,7 +423,7 @@ testVi:
      lui    at, HIGH(VI_CURRENT)
     andi    s1, s1, RCP_ALL & ~RCP_VI
     sw      zero, LOW(VI_CURRENT)(at)
-    jal     func_800C51B8
+    jal     eventPost
      li     a0, EVENT_VI * ENTRY_SIZE
     beqz    s1, rcpDone
      nop
@@ -436,7 +435,7 @@ testAi:
     lui     at, HIGH(AI_STATUS)
     andi    s1, s1, RCP_ALL & ~RCP_AI
     sw      t1, LOW(AI_STATUS)(at)
-    jal     func_800C51B8
+    jal     eventPost
      li     a0, EVENT_AI * ENTRY_SIZE
     beqz    s1, rcpDone
      nop
@@ -446,7 +445,7 @@ testSi:
      lui    at, HIGH(SI_STATUS)
     andi    s1, s1, RCP_ALL & ~RCP_SI
     sw      zero, LOW(SI_STATUS)(at)
-    jal     func_800C51B8
+    jal     eventPost
      li     a0, EVENT_SI * ENTRY_SIZE
     beqz    s1, rcpDone
      nop
@@ -458,7 +457,7 @@ testPi:
     lui     at, HIGH(PI_STATUS)
     andi    s1, s1, RCP_ALL & ~RCP_PI
     sw      t1, LOW(PI_STATUS)(at)
-    jal     func_800C51B8
+    jal     eventPost
      li     a0, EVENT_PI * ENTRY_SIZE
     beqz    s1, rcpDone
      nop
@@ -470,7 +469,7 @@ testDp:
     lui     at, HIGH(MI_MODE)
     andi    s1, s1, RCP_ALL & ~RCP_DP
     sw      t1, LOW(MI_MODE)(at)
-    jal     func_800C51B8
+    jal     eventPost
      li     a0, EVENT_DP * ENTRY_SIZE
 rcpDone:
     li      at, ~IP_RCP
@@ -484,10 +483,10 @@ rcpDone:
 resetInterrupt:
     lw      k1, T_STATUS(k0)
     li      at, ~IP_PRENMI
-    lui     t1, %hi(D_800E90F8)
+    lui     t1, %hi(gResetRequested)
     and     k1, k1, at
     sw      k1, T_STATUS(k0)
-    addiu   t1, t1, %lo(D_800E90F8)
+    addiu   t1, t1, %lo(gResetRequested)
     lw      t2, 0(t1)
     beqz    t2, firstReset
      li     at, ~IP_PRENMI
@@ -496,9 +495,9 @@ resetInterrupt:
 firstReset:
     li      t2, 1
     sw      t2, 0(t1)
-    jal     func_800C51B8
+    jal     eventPost
      li     a0, EVENT_RESET * ENTRY_SIZE
-    lw      t2, D_800E9AD8
+    lw      t2, gRunQueue
     li      at, ~IP_PRENMI
     and     s0, s0, at
     lw      k1, T_STATUS(t2)
@@ -511,7 +510,7 @@ softInterrupt1:
     li      at, ~IP_SOFT1
     and     t0, t0, at
     mtc0    t0, C0_CAUSE
-    jal     func_800C51B8
+    jal     eventPost
      li     a0, EVENT_SOFT1 * ENTRY_SIZE
     li      at, ~IP_SOFT1
     b       nextInterrupt
@@ -521,16 +520,16 @@ softInterrupt0:
     li      at, ~IP_SOFT0
     and     t0, t0, at
     mtc0    t0, C0_CAUSE
-    jal     func_800C51B8
+    jal     eventPost
      li     a0, EVENT_SOFT0 * ENTRY_SIZE
     li      at, ~IP_SOFT0
     b       nextInterrupt
      and    s0, s0, at
 
 breakpoint:
-    li      t1, STOP_BREAKPOINT
+    li      t1, THREAD_FLAG_BREAKPOINT
     sh      t1, T_FLAGS(k0)
-    jal     func_800C51B8
+    jal     eventPost
      li     a0, EVENT_BREAKPOINT * ENTRY_SIZE
     b       chooseThread
      nop
@@ -539,50 +538,50 @@ breakpoint:
  * a higher priority runnable. Then the interrupted one queues up by priority.
  * Otherwise it goes first. */
 chooseThread:
-    lw      t2, D_800E9AD8
+    lw      t2, gRunQueue
     lw      t1, T_PRIORITY(k0)
     lw      t3, T_PRIORITY(t2)
     slt     at, t1, t3
     beqz    at, restart
      nop
-    lui     a0, %hi(D_800E9AD8)
+    lui     a0, %hi(gRunQueue)
     move    a1, k0
-    jal     func_800C5330
-     addiu  a0, a0, %lo(D_800E9AD8)
-    j       func_800C5388
+    jal     threadQueueInsert
+     addiu  a0, a0, %lo(gRunQueue)
+    j       threadDispatch
      nop
 restart:
-    la      t1, D_800E9AD8
+    la      t1, gRunQueue
     lw      t2, 0(t1)
     sw      t2, T_NEXT(k0)
-    j       func_800C5388
+    j       threadDispatch
      sw     k0, 0(t1)
 
 /* Any other exception stops the thread and no queue gets it. Table entries 0x18
  * and 0x1C lead here too, for a debug interrupt that came in after the test at
  * the start. */
 fault:
-    lui     at, %hi(D_800E9AE4)
-    sw      k0, %lo(D_800E9AE4)(at)
+    lui     at, %hi(gFaultedThread)
+    sw      k0, %lo(gFaultedThread)(at)
     li      t1, THREAD_STOPPED
     sh      t1, T_STATE(k0)
-    li      t1, STOP_FAULT
+    li      t1, THREAD_FLAG_FAULT
     sh      t1, T_FLAGS(k0)
     mfc0    t2, C0_BADVADDR
     sw      t2, T_BAD_VADDR(k0)
-    jal     func_800C51B8
+    jal     eventPost
      li     a0, EVENT_FAULT * ENTRY_SIZE
-    j       func_800C5388
+    j       threadDispatch
      nop
-.end func_800C4C60
+.end exceptionHandler
 
-/* Post the event at offset a0 of D_80195730. The message is dropped if no
+/* Post the event at offset a0 of gEvents. The message is dropped if no
  * queue is registered or the queue is full. There is no stack frame, so the
  * return address stays in s2. */
-.globl func_800C51B8
-.ent func_800C51B8
-func_800C51B8:
-    la      t2, D_80195730
+.globl eventPost
+.ent eventPost
+eventPost:
+    la      t2, gEvents
     addu    t2, t2, a0
     lw      t1, E_QUEUE(t2)
     move    s2, ra
@@ -625,18 +624,18 @@ quotientFits:
     lw      t3, T_NEXT(t2)
     beqz    t3, posted
      nop
-    jal     func_800C5378
+    jal     threadQueuePop
      move   a0, t1
     move    t2, v0
-    lui     a0, %hi(D_800E9AD8)
+    lui     a0, %hi(gRunQueue)
     move    a1, t2
-    jal     func_800C5330
-     addiu  a0, a0, %lo(D_800E9AD8)
+    jal     threadQueueInsert
+     addiu  a0, a0, %lo(gRunQueue)
 posted:
     jr      s2
      nop
 
-/* Part of the handler, in the range that the index gives to func_800C51B8.
+/* Part of the handler, in the range that the index gives to eventPost.
  * The first floating-point instruction of a thread ends up here. Let the
  * thread use the unit from now on and repeat the instruction. */
 coprocessorUnusable:
@@ -653,15 +652,15 @@ coprocessorUnusable:
     sw      t1, T_FP_USED(k0)
     b       restart
      sw     k1, T_STATUS(k0)
-.end func_800C51B8
+.end eventPost
 
 /* Give up the processor: save the running thread, put it into the queue a0
  * unless that is 0, and switch. The caller has turned interrupts off. A C
  * caller expects only the saved registers back, so the others are left out. */
-.globl func_800C52A0
-.ent func_800C52A0
-func_800C52A0:
-    lw      a1, D_800E9AE0
+.globl threadSwitch
+.ent threadSwitch
+threadSwitch:
+    lw      a1, gRunningThread
     mfc0    t0, C0_STATUS
     lw      k1, T_FP_USED(a1)
     ori     t0, t0, STATUS_EXL      /* eret clears it again */
@@ -692,20 +691,20 @@ saveMask:
     lw      k1, MI_INTR_MASK
     beqz    a0, startNext
      sw     k1, T_RCP_MASK(a1)
-    jal     func_800C5330
+    jal     threadQueueInsert
      nop
 startNext:
-    j       func_800C5388
+    j       threadDispatch
      nop
-.end func_800C52A0
+.end threadSwitch
 
 /* Insert the thread a1 into the queue a0, behind all threads of the same or a
  * higher priority. The end marker has priority -1 and stops the search.
  * t9 holds the link to change and t8 the entry behind it. The first link is
  * the queue itself, which works because T_NEXT is 0. */
-.globl func_800C5330
-.ent func_800C5330
-func_800C5330:
+.globl threadQueueInsert
+.ent threadQueueInsert
+threadQueueInsert:
     lw      t8, 0(a0)
     lw      t7, T_PRIORITY(a1)
     move    t9, a0
@@ -726,27 +725,27 @@ insertHere:
     sw      a1, T_NEXT(t9)
     jr      ra
      sw     a0, T_QUEUE(a1)
-.end func_800C5330
+.end threadQueueInsert
 
 /* Take the first thread out of the queue a0. */
-.globl func_800C5378
-.ent func_800C5378
-func_800C5378:
+.globl threadQueuePop
+.ent threadQueuePop
+threadQueuePop:
     lw      v0, 0(a0)
     lw      t9, T_NEXT(v0)
     jr      ra
      sw     t9, 0(a0)
-.end func_800C5378
+.end threadQueuePop
 
 /* Continue the first runnable thread. This does not return. */
-.globl func_800C5388
-.ent func_800C5388
-func_800C5388:
-    lui     a0, %hi(D_800E9AD8)
-    jal     func_800C5378
-     addiu  a0, a0, %lo(D_800E9AD8)
-    lui     at, %hi(D_800E9AE0)
-    sw      v0, %lo(D_800E9AE0)(at)
+.globl threadDispatch
+.ent threadDispatch
+threadDispatch:
+    lui     a0, %hi(gRunQueue)
+    jal     threadQueuePop
+     addiu  a0, a0, %lo(gRunQueue)
+    lui     at, %hi(gRunningThread)
+    sw      v0, %lo(gRunningThread)(at)
     li      t0, THREAD_RUNNING
     sh      t0, T_STATE(v0)
     move    k0, v0
@@ -812,10 +811,10 @@ resumeThread:
     ldc1    $f28, T_F(28)(k0)
     ldc1    $f30, T_F(30)(k0)
 fpuRestored:
-    /* D_800EF020 holds, for each of the 64 masks, the halfword that sets it. */
+    /* gInterruptMaskCommands holds, for each of the 64 masks, the halfword that sets it. */
     lw      k1, T_RCP_MASK(k0)
     sll     k1, k1, 1
-    la      k0, D_800EF020
+    la      k0, gInterruptMaskCommands
     addu    k1, k1, k0
     lhu     k1, 0(k1)
     la      k0, MI_INTR_MASK
@@ -827,12 +826,12 @@ fpuRestored:
     eret
 
 /* A thread whose entry function returns comes here. thread.c puts this address
- * into the saved ra of a new thread. func_800CCDA0(0) ends the thread. */
-.globl D_800C54C8
-D_800C54C8:
-    jal     func_800CCDA0
+ * into the saved ra of a new thread. threadEnd(0) ends the thread. */
+.globl threadReturned
+threadReturned:
+    jal     threadEnd
      move   a0, zero
-.end func_800C5388
+.end threadDispatch
 
 /* Select the highest pending interrupt. The first 16 entries cover the
  * high nibble, the next 16 cover the low nibble when the high one is zero.

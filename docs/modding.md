@@ -4,11 +4,11 @@ Run [setup](../README.md#setup) and build the unchanged game once. Save the matc
 
 ## Change the player's full-health value
 
-In [src/human_update.c](../src/human_update.c) find the definition of `D_800E2240`. Change the initializer on that line only.
+In [src/human.c](../src/human.c) find the definition of `gHumanMaxHealth`. Change the initializer on that line only.
 
 ```diff
--float D_800E2240 = 100.0f;      /* full health */
-+float D_800E2240 = 125.0f;      /* full health */
+-float gHumanMaxHealth = 100.0f;     /* full health */
++float gHumanMaxHealth = 125.0f;     /* full health */
 ```
 
 Run either command from the root of your edited checkout.
@@ -29,7 +29,7 @@ Revert your edits to return to a matching build. The regular `make` command deli
 
 ## Grow a function
 
-In [src/frame_time.c](../src/frame_time.c), insert one line in `func_800B9750`, immediately before the sign test. This example changes the random sequence by toggling the low bit of each new seed.
+In [src/frame_time.c](../src/frame_time.c), insert one line in `randomNumber`, immediately before the sign test. This example changes the random sequence by toggling the low bit of each new seed.
 
 ```diff
      seed = (int)(seed * 1103515245U + 12345U);
@@ -54,11 +54,11 @@ The second function keeps its name even though it moved eight bytes. Use its nam
 
 The N64 executes machine instructions. IDO generates them from C and tells the linker which names they refer to. The linker assigns addresses and fills in those references. An instruction has its own address in memory and can operate on a variable at a different address.
 
-For example, `func_800077D0` in [overlay.c](../src/overlay.c) contains `D_800D12C4 = 0;`. IDO generates two instructions for that line. In the original, the first runs at `0x80007838` and loads the upper part of the address. The second runs at `0x8000783C` and stores zero at `0x800D12C4`. Growing an earlier function can move both instructions while the variable stays at `0x800D12C4`. No handwritten assembly is needed.
+For example, `overlayResetMessage` in [overlay.c](../src/overlay.c) contains `gOverlayMessageFlags = 0;`. IDO generates two instructions for that line. In the original, the first runs at `0x80007838` and loads the upper part of the address. The second runs at `0x8000783C` and stores zero at `0x800D12C4`. Growing an earlier function can move both instructions while the variable stays at `0x800D12C4`. No handwritten assembly is needed.
 
 The [address table](addresses.tsv) and [data references](data-units.tsv) record 111 instruction pairs in 34 original functions. These examples verify the PAL reconstruction. `make mod` checks the references emitted for the edited code, using the compiler's relocation records. You can add or remove a use of a variable. Use the symbol in C so the linker can follow it.
 
-Try changing `func_800077BC(45, 75);` to `func_800077BC(100, 90);` in that same function. The [regression test](../tests/mod_cases.py) also removes the reset above, which shrinks the function from 160 to 152 bytes. It runs both versions to check that the new coordinates take effect and the edited function leaves the variable alone.
+Try changing `overlaySetMessagePosition(45, 75);` to `overlaySetMessagePosition(100, 90);` in that same function. The [regression test](../tests/mod_cases.py) also removes the reset above, which shrinks the function from 160 to 152 bytes. It runs both versions to check that the new coordinates take effect and the edited function leaves the variable alone.
 
 ### Two different space limits
 

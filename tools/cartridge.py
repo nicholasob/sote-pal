@@ -172,7 +172,7 @@ def assemble(layout, linked, assets, *, mod=False, main_entry=None):
     loader = image[:MAIN-BOOT]
     main = image[MAIN-BOOT:]
     if mod:
-        # decodeMain stops at the decompressed byte count. Preserve the
+        # decodeHuffmanLzss stops at the decompressed byte count. Preserve the
         # directory, all file offsets and the original size of the DMA.
         block = compress(main, compact=True)
         room = NEXT_OFFSET - MAIN_OFFSET - len(block)

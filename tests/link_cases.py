@@ -6,11 +6,10 @@ it appends the sections and moves the section-relative addends.
 from io import BytesIO
 import struct
 
-from elftools.elf.elffile import ELFFile
-
 from rom import BOOT, MAIN_END, RAM_END
 import ido_link
 import ido_order
+from variables import ELFFile
 
 TEXT, POOL, RAM = BOOT + 0x1000, BOOT + 0x2000, 0x80100000
 A, B = "src/a.c", "src/b.c"

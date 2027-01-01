@@ -1,15 +1,14 @@
 #include "pak.h"
 
-#define NO_BANK 0xFF
 #define MAP_INDEX(link) ((link).at.page / 4 + ((link).at.bank % 8) * 32)
 #define MAP_BIT(bank) (1 << ((bank) % 8))
 
 #define IS_FILE_PAGE(pak, link) \
-    ((link).value >= (pak)->inodeStart && (link).at.bank < (pak)->banks \
+    ((link).value >= (pak)->firstDataPage && (link).at.bank < (pak)->banks \
      && (link).at.page > 0 && (link).at.page < PAGES_PER_BANK)
 
 /* Check every file chain, delete broken files and rebuild the page tables. */
-int func_800CB730(PakState *pak)
+int pakRepairFilesystem(PakState *pak)
 {
     int i;
     int result;
@@ -26,32 +25,33 @@ int func_800CB730(PakState *pak)
     int first;
     unsigned char page;
 
-    result = func_800C3DCC(pak);
+    result = pakCheckId(pak);
     if (result == ERROR_NEW_PACK) {
-        result = func_800C3BC8(pak);
+        result = pakLoadId(pak);
     }
     if (result != 0) {
         return result;
     }
-    PAK_CHECK(func_800CBD1C(pak, &cache))
+    PAK_CHECK(pakBuildLinkMap(pak, &cache))
 
+    /* Discard entries with incomplete identifiers or broken page chains. */
     for (i = 0; i < pak->dirSize; i++) {
-        PAK_CHECK(func_800C41F0(pak->queue, pak->channel, pak->dirTable + i, (unsigned char *)&entry))
+        PAK_CHECK(pakReadBlock(pak->queue, pak->channel, pak->dirTable + i, (unsigned char *)&entry))
         if (entry.companyCode != 0 && entry.gameCode != 0) {
             link = entry.start;
             users = 0;
             seen = 0;
-            bank = NO_BANK;
+            bank = PAK_NO_BANK;
             /* Each page needs exactly one link, the first page none. */
             while (IS_FILE_PAGE(pak, link)) {
                 if (bank != link.at.bank) {
                     bank = link.at.bank;
-                    result = func_800C3EE4(pak, &inode, FLAG_READ, bank);
+                    result = pakAccessInode(pak, &inode, FLAG_READ, bank);
                     if (result != 0 && result != ERROR_INCONSISTENT) {
                         return result;
                     }
                 }
-                users = func_800CC000(pak, link, &cache) - seen;
+                users = pakCountPageLinks(pak, link, &cache) - seen;
                 if (users != 0) {
                     break;
                 }
@@ -65,7 +65,7 @@ int func_800CB730(PakState *pak)
                 entry.status = 0;
                 entry.dataSum = 0;
                 PAK_SELECT_FIRST_BANK(pak)
-                PAK_CHECK(func_800C4580(pak->queue, pak->channel, pak->dirTable + i, (unsigned char *)&entry, 0))
+                PAK_CHECK(pakWriteBlock(pak->queue, pak->channel, pak->dirTable + i, (unsigned char *)&entry, 0))
                 fixed++;
             }
         } else if (entry.companyCode != 0 || entry.gameCode != 0) {
@@ -75,30 +75,32 @@ int func_800CB730(PakState *pak)
             entry.status = 0;
             entry.dataSum = 0;
             PAK_SELECT_FIRST_BANK(pak)
-            PAK_CHECK(func_800C4580(pak->queue, pak->channel, pak->dirTable + i, (unsigned char *)&entry, 0))
+            PAK_CHECK(pakWriteBlock(pak->queue, pak->channel, pak->dirTable + i, (unsigned char *)&entry, 0))
             fixed++;
         }
     }
 
+    /* Remember the next page to visit for each surviving file. */
     for (i = 0; i < pak->dirSize; i++) {
-        PAK_CHECK(func_800C41F0(pak->queue, pak->channel, pak->dirTable + i, (unsigned char *)&entry))
+        PAK_CHECK(pakReadBlock(pak->queue, pak->channel, pak->dirTable + i, (unsigned char *)&entry))
         if (entry.companyCode != 0 && entry.gameCode != 0
-            && entry.start.value >= (unsigned short)pak->inodeStart) {
+            && entry.start.value >= (unsigned short)pak->firstDataPage) {
             next[i].value = entry.start.value;
         } else {
             next[i].value = 0;
         }
     }
 
+    /* Rebuild one bank at a time. Leave unreferenced data pages free. */
     for (bank = 0; bank < pak->banks; bank++) {
-        result = func_800C3EE4(pak, &inode, FLAG_READ, bank);
+        result = pakAccessInode(pak, &inode, FLAG_READ, bank);
         if (result != 0 && result != ERROR_INCONSISTENT) {
             return result;
         }
         if (bank > 0) {
             first = 1;
         } else {
-            first = pak->inodeStart;
+            first = pak->firstDataPage;
         }
         for (i = 0; i < first; i++) {
             rebuilt.pages[i].value = inode.pages[i].value;
@@ -107,12 +109,12 @@ int func_800CB730(PakState *pak)
             rebuilt.pages[i].value = PAGE_FREE;
         }
         for (i = 0; i < pak->dirSize; i++) {
-            while (next[i].at.bank == bank && next[i].value >= (unsigned short)pak->inodeStart) {
+            while (next[i].at.bank == bank && next[i].value >= (unsigned short)pak->firstDataPage) {
                 page = next[i].at.page;
                 next[i] = rebuilt.pages[page] = inode.pages[page];
             }
         }
-        PAK_CHECK(func_800C3EE4(pak, &rebuilt, FLAG_WRITE, bank))
+        PAK_CHECK(pakAccessInode(pak, &rebuilt, FLAG_WRITE, bank))
     }
 
     if (fixed) {
@@ -124,7 +126,7 @@ int func_800CB730(PakState *pak)
 }
 
 /* Note for each group of four pages which other banks link to it. */
-int func_800CBD1C(PakState *pak, InodeCache *cache)
+int pakBuildLinkMap(PakState *pak, InodeCache *cache)
 {
     int i;
     int first;
@@ -137,20 +139,20 @@ int func_800CBD1C(PakState *pak, InodeCache *cache)
     for (i = 0; i < MAP_SIZE; i++) {
         cache->map[i] = 0;
     }
-    cache->bank = NO_BANK;
+    cache->bank = PAK_NO_BANK;
     for (bank = 0; bank < pak->banks; bank++) {
         if (bank > 0) {
             first = 1;
         } else {
-            first = pak->inodeStart;
+            first = pak->firstDataPage;
         }
-        result = func_800C3EE4(pak, &inode, FLAG_READ, bank);
+        result = pakAccessInode(pak, &inode, FLAG_READ, bank);
         if (result != 0 && result != ERROR_INCONSISTENT) {
             return result;
         }
         for (i = first; i < PAGES_PER_BANK; i++) {
             link = inode.pages[i];
-            if (link.value >= pak->inodeStart && link.at.bank != bank) {
+            if (link.value >= pak->firstDataPage && link.at.bank != bank) {
                 index = MAP_INDEX(link);
                 cache->map[index] |= MAP_BIT(bank);
             }
@@ -160,7 +162,7 @@ int func_800CBD1C(PakState *pak, InodeCache *cache)
 }
 
 /* Count the links to a page, up to two. */
-int func_800CC000(PakState *pak, PageLink link, InodeCache *cache)
+int pakCountPageLinks(PakState *pak, PageLink link, InodeCache *cache)
 {
     int i;
     int index;
@@ -174,11 +176,11 @@ int func_800CC000(PakState *pak, PageLink link, InodeCache *cache)
         if (bank > 0) {
             first = 1;
         } else {
-            first = pak->inodeStart;
+            first = pak->firstDataPage;
         }
         if (bank == link.at.bank || (cache->map[index] & MAP_BIT(bank))) {
             if (bank != cache->bank) {
-                result = func_800C3EE4(pak, &cache->inode, FLAG_READ, bank);
+                result = pakAccessInode(pak, &cache->inode, FLAG_READ, bank);
                 if (result != 0 && result != ERROR_INCONSISTENT) {
                     return result;
                 }

@@ -37,8 +37,8 @@ CABLE_COOLDOWN = 0x800E2F14     # float D_800E2F14
 FIGHTER_COUNT = 0x800E2FB0      # int D_800E2FB0 (0..32)
 FALL_TIMER = 0x8018F7B0         # float D_8018F7B0 (4-byte pad at 0x8018F7B4)
 SPEEDER_RADAR = 0x8018F7B8      # RadarEntry D_8018F7B8[16] (512 B, ends 0x8018F9B8)
-FIGHTER_RADAR = 0x8018FB38      # FighterRadarTarget D_8018FB38[32] (1024 B, ends 0x8018FF38)
-RANGE_LIMIT_RODATA = 0x800EE030 # double 9000000.0 in src/ship_system.c .rodata
+FIGHTER_RADAR = 0x8018FB38      # ShipRadarTarget D_8018FB38[32] (1024 B, ends 0x8018FF38)
+RANGE_LIMIT_RODATA = 0x800EE030 # double 9000000.0 in src/ship.c .rodata
 
 ENTRY_SIZE = 32
 SPEEDER_CAP = 16
@@ -94,7 +94,7 @@ def exercise(results, sections):
     mem = CallBuffers(vm)
 
     verify(RANGE_LIMIT_RODATA, struct.pack(">d", 9000000.0))
-    # Verify compiled vehicle_system.c .data initializes speeder radar count and cable state to 0.
+    # Verify compiled speeder.c .data initializes speeder radar count and cable state to 0.
     for addr in (SPEEDER_COUNT, CABLE_TEXT_TIMER, CABLE_ACTIVE, CABLE_TARGET, CABLE_COOLDOWN):
         verify(addr, struct.pack(">I", 0))
 
@@ -251,7 +251,7 @@ def exercise(results, sections):
     call(FIND_NEAREST_ATAT, spdr0, writable=((CABLE_TARGET, 4),))
     verify(CABLE_TARGET, struct.pack(">I", 0))
 
-    # Fighter radar (D_8018FB38[32], D_800E2FB0): id filter, 2D XY distSq,
+    # Ship radar (D_8018FB38[32], D_800E2FB0): id filter, 2D XY distSq,
     #    area 9,000,000 cutoff, space uncapped, exact cap 32, tie eviction.
     mem.store(FIGHTER_COUNT, "i", 0)
     mem.store(AREA_FLAG, "I", 0x80200000)

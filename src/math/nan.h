@@ -8,6 +8,6 @@ typedef union {
     float value;
 } FloatBits;
 
-extern const FloatBits D_800EF1A0;
+extern const FloatBits gNanBits;
 
 #endif

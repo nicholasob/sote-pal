@@ -2,7 +2,8 @@
 
 /* guess: file name. The surrounding alignment separates this function. */
 
-void func_800C9E40(unsigned int status)
+/* Writes clear/set command bits to the signal processor status register. */
+void coprocessorSetStatus(unsigned int status)
 {
     SP_STATUS_REG = status;
 }

@@ -1,9 +1,10 @@
 #include "queue.h"
 
-void func_800BE940(OSMesgQueue *mq, OSMesg *msg, int msgCount)
+/* Initializes a message queue with its backing buffer and capacity. */
+void messageQueueInit(OSMesgQueue *mq, OSMesg *msg, int msgCount)
 {
-    mq->mtqueue = (OSThread *)&D_800E9AD0;
-    mq->fullqueue = (OSThread *)&D_800E9AD0;
+    mq->mtqueue = (OSThread *)&gThreadQueueSentinel;
+    mq->fullqueue = (OSThread *)&gThreadQueueSentinel;
     mq->validCount = 0;
     mq->first = 0;
     mq->msgCount = msgCount;

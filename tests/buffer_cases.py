@@ -3,14 +3,15 @@ from io import BytesIO
 from pathlib import Path
 import tempfile
 
-from elftools.elf.elffile import ELFFile
-
+from quotes import named
 from rom import ROOT, BUILD
+from variables import ELFFile
 
 
 def exercise(check, tool, sections):
     file = "src/yield_buffers.c"
-    source = (ROOT / file).read_text()
+    # The header states the sizes too. Without it, an altered size reaches the check instead of a compiler message.
+    source = (ROOT / file).read_text().replace('#include "os/task.h"\n', "")
     cases = (
         ("D_80194720[0xC00]", "D_80194720[0xBFC]", "missing or wrong-sized buffer"),
         ("D_80195320[0x400]", "D_80195320[0x3F8], D_80195718[8]", "missing or wrong-sized buffer"),
@@ -25,6 +26,7 @@ def exercise(check, tool, sections):
     with tempfile.TemporaryDirectory(dir=BUILD) as folder:
         draft = Path(folder, "yield_buffers.c")
         for old, new, diagnostic in cases:
+            old, new = named(old), named(new)
             if source.count(old) != 1:
                 raise ValueError(f"stale buffer test for {old}")
             draft.write_text(source.replace(old, new), newline="\n")

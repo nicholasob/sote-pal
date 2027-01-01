@@ -1,3 +1,4 @@
+#include "angles.h"
 #include "nan.h"
 
 /* Coefficients of the odd polynomial, by power of the square. */
@@ -24,27 +25,31 @@ static const DoubleConstant piLow = { 3.178650954705639e-08 };
 static const FloatConstant zero = { 0.0f };
 
 /* Sign-free exponent and the top mantissa bit of a float. */
-#define MAGNITUDE(x) ((*(int *)&(x) >> 22) & 0x1FF)
+#define FLOAT_EXP_TOP_MASK 0x1FF
+#define MAGNITUDE_RANGE_LIMIT 0x136     /* Return zero for magnitudes of 2^28 or more. */
+
+#define MAGNITUDE(x) ((*(int *)&(x) >> 22) & FLOAT_EXP_TOP_MASK)
 #define ROUND(x) ((x) >= 0.0 ? (int)((x) + 0.5) : (int)((x) - 0.5))
 #define POLYNOMIAL(s) \
     (((coefficients[4] * (s) + coefficients[3]) * (s) + coefficients[2]) * (s) + coefficients[1])
 
+/* Returns the cosine of x in radians using range reduction and a degree-9 odd polynomial. */
 float cosFloat(float x)
 {
-    double angle, square, sum, turns;
+    double angle, square, sum, piUnits;
     float absolute;
     int halfTurns;
     int magnitude = MAGNITUDE(x);
 
-    if (magnitude < 0x136) {
+    if (magnitude < MAGNITUDE_RANGE_LIMIT) {
         absolute = x > 0.0f ? x : -x;
         angle = absolute;
-        turns = angle * inversePi.value + 0.5;
-        halfTurns = ROUND(turns);
-        turns = halfTurns;
-        turns -= 0.5;
-        angle -= turns * piHigh.value;
-        angle -= turns * piLow.value;
+        piUnits = angle * inversePi.value + 0.5;
+        halfTurns = ROUND(piUnits);
+        piUnits = halfTurns;
+        piUnits -= 0.5;
+        angle -= piUnits * piHigh.value;
+        angle -= piUnits * piLow.value;
         square = angle * angle;
         sum = POLYNOMIAL(square);
         if ((halfTurns & 1) == 0) {
@@ -54,7 +59,7 @@ float cosFloat(float x)
     }
 
     if (x != x) {
-        return D_800EF1A0.value;
+        return gNanBits.value;
     }
     return zero.value;
 }

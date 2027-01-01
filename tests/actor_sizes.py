@@ -10,26 +10,26 @@ from rom import ROOT
 LAYOUTS = {
     b"Dfob": ("Prop", 0xA4),
     b"Anim": ("ClipActor", 0x40),
-    b"Astr": ("Drone", 0xDC),
-    b"AstF": ("Turntable", 0x38),
+    b"Astr": ("Asteroid", 0xDC),
+    b"AstF": ("AsteroidField", 0x38),
     b"Blok": ("Block", 0x110),
     b"Bmap": ("Picture", 0x30),
     b"Boss": ("Boss", 0x7C8),
-    b"Boxx": ("Boxx", 0xE0),
+    b"Boxx": ("Box", 0xE0),
     b"Chor": ("ShipTurret", 0x174),
     b"Dspt": ("Sequence", 0x10),
     b"Door": ("Door", 0x90),
     b"r2d2": ("Droid", 0x270),
-    b"Bike": ("Racer", 0x148),
+    b"Bike": ("Bike", 0x148),
     b"Humn": ("Human", 0x264),
-    b"Info": ("Info", 0x188),
+    b"Info": ("Mover", 0x188),
     b"Misl": ("Missile", 0xAC),
     b"Patr": ("Patrol", 0x170),
     b"Plat": ("Platform", 0x88),
     b"PRBT": ("Probe", 0x214),
     b"rbgn": ("Gun", 0x150),
     b"Spdr": ("Speeder", 0x25C),
-    b"Stft": ("Fighter", 0x254),
+    b"Stft": ("Ship", 0x254),
     b"TTar": ("ShotTarget", 0x114),
     b"TxAn": ("TextureAnim", 0x74),
     b"TieF": ("TieFighter", 0x15C),
@@ -40,7 +40,7 @@ LAYOUTS = {
     b"TTrp": ("TrainTroop", 0x120),
     b"Trop": ("Troop", 0x120),
     b"ATAT": ("Atat", 0x248),
-    b"ATST": ("Walker", 0x228),
+    b"ATST": ("Atst", 0x228),
     b"EShd": ("Shield", 0x84),
     b"Expl": ("Particle", 0x12C),
     b"Gun!": ("Turret", 0x124),
@@ -77,9 +77,9 @@ def check_layouts(items):
 
     # The old one-step definition produces the same machine code.
     file = items["func_80061860"].file
-    header = (ROOT / "src/level_events.h").read_text(encoding="utf-8")
+    header = (ROOT / "src/dolly.h").read_text(encoding="utf-8")
     short = header.replace("steps[DOLLY_STEP_COUNT]", "steps[1]")
-    draft = (ROOT / file).read_text(encoding="utf-8").replace('#include "level_events.h"', short)
+    draft = (ROOT / file).read_text(encoding="utf-8").replace('#include "dolly.h"', short)
     try:
         check_group(tool, file, draft, [b"Doly"])
     except ValueError as error:

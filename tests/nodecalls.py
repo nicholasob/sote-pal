@@ -1,15 +1,15 @@
-"""Exercise compiled PAL NodeState reset, level load, flags, difficulty and camera projection."""
+"""Exercise compiled PAL LevelState reset, level load, flags, difficulty and camera projection."""
 import math
 import struct
 
 from linked import CallBuffers, guarded_calls
 from resources import RAM
 
-RESET_NODES = 0x80011990        # func_80011990 (src/node_state.c)
+RESET_NODES = 0x80011990        # func_80011990 (src/level_state.c)
 LOAD_LEVEL = 0x800199E4         # func_800199E4 (src/resource_load.c)
 APPLY_OPTIONS = 0x80035F74      # func_80035F74 (src/menu.c)
-CLAMP_CEILING = 0x8000D778      # func_8000D778 (src/action_update.c)
-RESET_SPEEDER = 0x8008D6FC      # func_8008D6FC (src/vehicle_system.c)
+CLAMP_CEILING = 0x8000D778      # func_8000D778 (src/area_collision.c)
+RESET_SPEEDER = 0x8008D6FC      # func_8008D6FC (src/speeder.c)
 PROJECT_POINT = 0x800BAA8C      # func_800BAA8C (src/frame_time.c)
 
 LEVEL_DATA = 0x80017BA0        # carries D_800D4040 and D_800D4044 from src/motion.c
@@ -22,7 +22,7 @@ CODE_ROUTINES = {
 }
 ROUTINES = CODE_ROUTINES | {LEVEL_DATA}
 
-NODES = 0x80113100              # NodeState D_80113100 (0xCFC bytes, src/node_state.c .bss)
+NODES = 0x80113100              # LevelState D_80113100 (0xCFC bytes, src/level_state.c .bss)
 NODES_SIZE = 0xCFC
 LEVEL_SIZE = 0xFF8
 NEIGHBOR_BEFORE = 0x801130E0    # bitmap and glyph storage before 0x80113100
@@ -187,11 +187,11 @@ def exercise(results, sections):
     point = mem.alloc(12)
     mem.store(point, "3f", 1.0, 2.0, 96.0)
 
-    # Bit 0 is 0 (unkCF4 == 2), so ceiling clamping must skip completely.
+    # Bit 0 is 0 (options == 2), so ceiling clamping must skip completely.
     if call(CLAMP_CEILING, area, point, _f32_bits(10.0), 0, 3, writable=()) != 0:
-        raise ValueError("func_8000D778 clamped while unkCF4 bit 0 was clear")
+        raise ValueError("func_8000D778 clamped while LEVEL_WALLS was clear")
 
-    # Resetting NodeState sets unkCF4 = 1 and difficulty = 2 while preserving camera & unkBB8.
+    # Resetting LevelState sets options = 1 and difficulty = 2 while preserving camera & unkBB8.
     call(RESET_NODES, writable=reset_writable)
     verify(NODES, _apply_reset(bytes(level_nodes)))
     call(RESET_SPEEDER, 0, writable=speeder_writable)

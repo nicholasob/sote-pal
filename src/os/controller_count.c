@@ -1,17 +1,19 @@
 #include "controller.h"
 
 /* guess: the controller count setter occupies the interval before initialization. */
-int func_800C2090(unsigned char count)
+/* Sets how many controller ports are polled per packet, clamped to MAX_CONTROLLERS. */
+int controllerSetCount(unsigned char count)
 {
     int result = 0;
 
-    func_800CA860();
+    serialAccessAcquire();
     if (count > MAX_CONTROLLERS) {
-        D_80197C11 = MAX_CONTROLLERS;
+        gControllerPortCount = MAX_CONTROLLERS;
     } else {
-        D_80197C11 = count;
+        gControllerPortCount = count;
     }
-    D_80197C10 = 0xFE;
-    func_800CA8A4();
+    /* Invalidate the cached command so the next transfer rebuilds the PIF packet. */
+    gSerialPacketCommand = COMMAND_END;
+    serialAccessRelease();
     return result;
 }

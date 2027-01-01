@@ -1,99 +1,104 @@
 #ifndef SOTE_CAMERA_H
 #define SOTE_CAMERA_H
 
+#include "object.h"
 #include "view_transform.h"
 
-/*
- * The cameras and the move from one to another, see camera.c.
- * guess: all names here, they come from what the functions do.
- */
+/* The cameras and the move from one to another, see camera.c. */
 #define CAMERA_COUNT 10
-#define NO_CAMERA -1            /* D_800D1388 during a move */
+#define NO_CAMERA -1            /* gCameraIndex during a move */
 
-/* Camera.kind. guess: kind 1 is never compared, it has a subject and does not look at anything. */
+/* The cameras of a level. The data of the level sets them up, and actors change what some follow and look at. */
+#define CAMERA_MISSILE 0        /* flies with the player's missile */
+#define CAMERA_SCENE 3          /* for a beginning, an accident or a story */
+#define CAMERA_EYES 4           /* through the eyes of the player, whose model is hidden */
+#define CAMERA_AROUND 5         /* on foot turned by hand, in space around the ship */
+#define CAMERA_NEAR 6           /* close behind the player */
+#define CAMERA_BEHIND 7
+#define CAMERA_CAR 8            /* at a hover train */
+#define CAMERA_FREE 9           /* the code places it */
+
+/* Camera.kind */
 #define VIEW_OFF 0
-#define VIEW_LOOK_2 2
-#define VIEW_LOOK_3 3           /* also writes the result back to the subject */
+#define VIEW_SUBJECT 1          /* takes pose from subject with offset and turn, without looking at lookAt */
+#define VIEW_LOOK_2 2           /* looks at lookAt from subject */
+#define VIEW_LOOK_3 3           /* looks at lookAt and writes the result back to a matrix, or its angles to a pose */
 #define VIEW_LOOK_4 4           /* looks further ahead the more lookAt points up or down */
 
 /* What Camera.subject and Camera.lookAt point to. A pose as lookAt is used for its position only. */
 #define PLACE_MATRIX 0
 #define PLACE_POSE 1
-#define PLACE_NODE_2 2          /* read with func_800113E8 */
-#define PLACE_NODE_3 3          /* read with func_80011468 */
+#define PLACE_NODE_2 2          /* read with nodeGetMatrix, in cameraUpdateMove as PLACE_NODE_3 */
+#define PLACE_NODE_3 3          /* read with nodeCopyMatrix */
 
 typedef struct Camera {
-    int active;
-    short kind;                 /* 0x04 */
-    short subjectKind;          /* 0x06 */
+    int active;                 /* 0x00 */
+    short kind;                 /* 0x04, VIEW_* */
+    short subjectKind;          /* 0x06, PLACE_* */
     void *subject;              /* 0x08, what the camera is attached to */
-    short lookKind;             /* 0x0C */
+    short lookKind;             /* 0x0C, PLACE_* */
     void *lookAt;               /* 0x10 */
     Mat4 matrix;                /* 0x14 */
     Vec3 offset;                /* 0x54, from the subject, along its axes */
-    Vec3 turn;                  /* 0x60, angles added to those of the subject */
+    Vec3 turn;                  /* 0x60, yaw, pitch and roll on top of the subject's rotation */
     Vec3 lookOffset;            /* 0x6C */
-    struct Area **area;         /* guess: dereferenced before func_8000C820 */
+    struct Area **area;         /* 0x78, pointer to the subject's Area *, dereferenced for areaSetCurrent */
     Node *node;                 /* 0x7C, hidden or shown by a move */
 } Camera;
 
 typedef struct CameraMove {
-    int unk0;
+    int unk0;                   /* 0x00, cleared in cameraReset, never read */
     short from;                 /* 0x04, numbers of the two cameras */
-    short to;
+    short to;                   /* 0x06 */
     Vec3 fromAngles;            /* 0x08 */
     Vec3 toAngles;              /* 0x14 */
     float time;                 /* 0x20 */
     float duration;             /* 0x24 */
     Mat4 matrix;                /* 0x28 */
-    Vec3 unk68;
-    char unk74[0xC];
-    short lookKind;             /* 0x80 */
+    Vec3 unk68;                 /* 0x68, cleared in cameraReset, never read */
+    char unk74[0xC];            /* 0x74 */
+    short lookKind;             /* 0x80, PLACE_* */
     void *lookAt;               /* 0x84 */
 } CameraMove;
 
-extern Camera *D_800D1380;
-extern Camera *D_800D1384;      /* camera in use */
-extern int D_800D1388;          /* its number */
-extern int D_800D138C;          /* guess: set once the camera in use has been drawn */
-extern Vec3 D_80112D00;         /* subtracted from the position in every view */
-extern CameraMove D_80112D20;
-extern double D_80190068;       /* guess: time since the last frame */
+/* For orbitCameraEnable */
+#define ORBIT_CAMERA_OFF 0
+#define ORBIT_CAMERA_ON 1
+#define ORBIT_CAMERA_TOGGLE -1
+
+extern Camera *gCameras;
+extern Camera *gCamera;         /* last slot selected, which can differ from the view during a move */
+extern int gCameraIndex;        /* selected slot or NO_CAMERA during a move */
+extern int gCameraUpdated;      /* set on the first update of the selected slot; saved by cameraSaveState */
+extern Vec3 gViewOrigin;        /* subtracted from the position in every view */
+extern CameraMove gCameraMove;
+extern Mat4 gFreeCameraMatrix;  /* what the free camera follows, placed by the player or the vehicle */
+extern short gChosenCamera;     /* number of the camera chosen */
 
 /* camera.c */
-void func_800095D0(void);
-void func_800096C0(short index, short kind, void *subject, short subjectKind);
-void func_80009708(short index, float x, float y, float z, float turnX, float turnY, float turnZ);
-void func_80009788(short index, float x, float y, float z);
-void func_800097D8(short index, void *lookAt, short lookKind);
-void func_80009810(short index, Node *node);
-void func_80009834(short index, struct Area **area);
-int func_80009858(short index);
-void func_8000987C(short index, float duration);
-void func_80009998(short index);
+void cameraReset(void);
+void cameraSetSubject(short index, short kind, void *subject, short subjectKind);
+void cameraSetOffset(short index, float x, float y, float z, float yaw, float pitch, float roll);
+void cameraSetLookOffset(short index, float x, float y, float z);
+void cameraSetTarget(short index, void *lookAt, short lookKind);
+void cameraSetHiddenNode(short index, Node *node);
+void cameraSetArea(short index, struct Area **area);
+int cameraIsActive(short index);
+void cameraMoveTo(short index, float duration);
+void cameraSwitch(short index);
 
-void func_80009A18(const Vec3 from, const Vec3 to, Mat4 out, Pose *pose, float roll);
-void func_80009B88(ViewTransform *output);
-void func_8000A204(Mat4 out);
+void cameraLookAt(const Vec3 from, const Vec3 to, Mat4 out, Pose *pose, float roll);
+void cameraUpdateMove(ViewTransform *output);
+void cameraGetMatrix(Mat4 out);
 
-void func_8000A370(ViewTransform *output);
-void func_8000AB00(short on);
-void func_8000ABB8(int *value);
-void func_8000AFAC(void);
-void func_8000B160(const Vec3 offset);
+void cameraUpdate(ViewTransform *output);
+void orbitCameraEnable(short on);
+void orbitCameraMove(int *area);
+void cameraSaveState(void);
+void cameraRestoreState(const Vec3 offset);
 
-/* These stand on few lines because IDO orders the stores by line. */
-#define COPY3(out, v) \
-    (out)[0] = (v)[0]; (out)[1] = (v)[1]; (out)[2] = (v)[2]
-
-#define SUBTRACT3(out, a, b) \
-    (out)[0] = (a)[0] - (b)[0]; (out)[1] = (a)[1] - (b)[1]; (out)[2] = (a)[2] - (b)[2]
-
-#define COPY_ROW(out, m, row) \
-    (out)[row][0] = (m)[row][0]; (out)[row][1] = (m)[row][1]; \
-    (out)[row][2] = (m)[row][2]; (out)[row][3] = (m)[row][3]
-
-#define COPY_MATRIX(out, m) \
-    COPY_ROW(out, m, 0); COPY_ROW(out, m, 1); COPY_ROW(out, m, 2); COPY_ROW(out, m, 3)
+extern short gOrbitCameraOn;    /* the camera is turned by hand, see camera.c */
+extern float gOrbitCameraDistance;  /* its distance */
+extern short gCameraButtonDelay;    /* frames after the release until the camera button counts again */
 
 #endif

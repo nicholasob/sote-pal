@@ -1,11 +1,12 @@
 #include "audio.h"
 
-void func_800CCEA0(ALFilter *f, ALCmdHandler h, ALSetParam p, int type)
+/* Initializes the common fields of an audio filter node. */
+void audioFilterInit(ALFilter *filter, ALCmdHandler handler, ALSetParam setParam, int type)
 {
-    f->source = 0;
-    f->handler = h;
-    f->setParam = p;
-    f->inp = 0;
-    f->outp = 0;
-    f->type = type;
+    filter->source = 0;
+    filter->handler = handler;
+    filter->setParam = setParam;
+    filter->inp = 0;
+    filter->outp = 0;
+    filter->type = type;
 }

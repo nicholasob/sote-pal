@@ -1,28 +1,33 @@
 #include "actor.h"
+#include "actor_kinds.h"
 #include "menu.h"
+#include "message_kinds.h"
 #include "overlay.h"
 
-void func_8003D720(Picture *picture, int *message, void *sameMessage)
+/* What the pictures of the scenes and the menu, actors of the kind 'Bmap', do with a message. */
+
+/* Handles reset, sleep, and wake messages for a cutscene or menu picture. */
+void pictureReceive(Picture *picture, int *message, void *sameMessage)
 {
     switch (*message) {
     case MESSAGE_RESET:
-        picture->step = -1;
-        func_800093DC(picture->sprite, PATH_HIDE, 0);
-        picture->flags |= PICTURE_ASLEEP;
+        picture->step = PATH_NOT_STARTED;
+        overlaySetPosition(picture->sprite, PATH_HIDE, 0);
+        picture->flags |= ACTOR_OFF;
         break;
     case MESSAGE_SLEEP:
-        func_800093DC(picture->sprite, PATH_HIDE, 0);
-        picture->flags |= PICTURE_ASLEEP;
+        overlaySetPosition(picture->sprite, PATH_HIDE, 0);
+        picture->flags |= ACTOR_OFF;
         break;
     case MESSAGE_WAKE:
-        picture->flags &= ~PICTURE_ASLEEP;
-        picture->step = -1;
+        picture->flags &= ~ACTOR_OFF;
+        picture->step = PATH_NOT_STARTED;
         break;
     }
 }
 
 /* Runs the paths of the pictures that are awake up to the next text. Returns the time that they took. */
-float func_8003D7E0(void)
+float pictureSkipToText(void)
 {
     ActorList **entry;
     ActorList *list;
@@ -31,7 +36,7 @@ float func_8003D7E0(void)
     unsigned char *text;
     Picture *pictures = 0;
     short i;
-    short value;
+    short stepFrames;
     int moved;
     int count;
     int done;
@@ -39,7 +44,7 @@ float func_8003D7E0(void)
     float duration;
 
     done = 0;
-    for (entry = D_80113E00; *entry != 0 && !done; entry++) {
+    for (entry = gActorLists; *entry != 0 && !done; entry++) {
         list = *entry;
         if (list->kind == KIND_PICTURE) {
             done = 1;
@@ -56,36 +61,38 @@ float func_8003D7E0(void)
         picture = pictures;
         moved = 0;
         for (i = 0; i < count; i++, picture++) {
-            if (!(picture->flags & PICTURE_ASLEEP) && picture->path[picture->step].frames != PATH_END) {
+            if (!(picture->flags & ACTOR_OFF) && picture->path[picture->step].frames != PATH_END) {
                 moved = 1;
                 duration = picture->duration;
                 picture->frames--;
+                /* One tick before hiding the text, stop only if it has another page. */
                 if (picture->frames == 1) {
                     step = &picture->path[picture->step];
-                    value = step[1].frames;
-                    if (value != PATH_PLACE && step[1].x == PATH_HIDE) {
-                        text = (unsigned char *)func_80009594(picture->sprite);
-                        if (text != 0 && *text != 0 && func_800079A0(text, 1)) {
+                    stepFrames = step[1].frames;
+                    if (stepFrames != PATH_PLACE && step[1].x == PATH_HIDE) {
+                        text = (unsigned char *)overlayGetText(picture->sprite);
+                        if (text != 0 && *text != 0 && overlayStartPages(text, 1)) {
                             done = 1;
                         }
                     }
                 }
                 if (picture->frames <= 0) {
                     picture->step++;
-                    value = picture->path[picture->step].frames;
-                    if (value == PATH_REPEAT) {
+                    stepFrames = picture->path[picture->step].frames;
+                    if (stepFrames == PATH_REPEAT) {
                         picture->step = 0;
-                        value = picture->path[picture->step].frames;
+                        stepFrames = picture->path[picture->step].frames;
                     }
-                    if (value == PATH_END) {
+                    if (stepFrames == PATH_END) {
                         picture->x = PATH_HIDE;
                     } else {
-                        picture->frames = value;
-                        if (value == PATH_PLACE) {
+                        picture->frames = stepFrames;
+                        if (stepFrames == PATH_PLACE) {
                             step = &picture->path[picture->step];
                             picture->x = step->x;
                             picture->y = step->y;
-                            if (func_80009594(picture->sprite) != 0) {
+                            /* An absolute placement stops the skip even if its text buffer is empty. */
+                            if (overlayGetText(picture->sprite) != 0) {
                                 done = 1;
                             }
                         } else if ((step = &picture->path[picture->step])->x == PATH_HIDE) {

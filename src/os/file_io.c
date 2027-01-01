@@ -1,21 +1,19 @@
 #include "pak.h"
 
-#define ERROR_BAD_DATA 6
-#define DIR_STATUS_OCCUPIED 2
-
-int func_800BE010(PakState *pfs, unsigned char *bank, Inode *inode, PageLink *page)
+/* Advances page along its inode chain, loading the bank inode table if needed. */
+int pakNextPage(PakState *pfs, unsigned char *bank, Inode *inode, PageLink *page)
 {
     int ret;
 
     if (*bank != page->at.bank) {
         *bank = page->at.bank;
-        ret = func_800C3EE4(pfs, inode, FLAG_READ, *bank);
+        ret = pakAccessInode(pfs, inode, FLAG_READ, *bank);
         if (ret != 0) {
             return ret;
         }
     }
     *page = inode->pages[page->at.page];
-    if (page->value < pfs->inodeStart ||
+    if (page->value < pfs->firstDataPage ||
         page->at.bank >= pfs->banks ||
         page->at.page <= 0 ||
         page->at.page >= PAGES_PER_BANK) {
@@ -27,8 +25,9 @@ int func_800BE010(PakState *pfs, unsigned char *bank, Inode *inode, PageLink *pa
     return 0;
 }
 
-int func_800BE10C(PakState *pfs, int fileNo, unsigned char flag, int offset,
-                  int sizeInBytes, unsigned char *dataBuffer)
+/* Reads or writes a 32-byte-aligned byte range in Controller Pak file fileNo. */
+int pakReadWriteFile(PakState *pfs, int fileNo, unsigned char flag, int offset,
+                     int sizeInBytes, unsigned char *dataBuffer)
 {
     int ret;
     DirEntry dir;
@@ -40,6 +39,7 @@ int func_800BE10C(PakState *pfs, int fileNo, unsigned char flag, int offset,
     unsigned char bank;
     unsigned short blockNo;
 
+    /* Check the block boundaries and make sure the Pak has not changed. */
     if (fileNo >= pfs->dirSize || fileNo < 0) {
         return ERROR_INVALID;
     }
@@ -52,21 +52,22 @@ int func_800BE10C(PakState *pfs, int fileNo, unsigned char flag, int offset,
     if (pfs->status != PAK_INITIALIZED) {
         return ERROR_INVALID;
     }
-    if (func_800C3DCC(pfs) == ERROR_NEW_PACK) {
+    if (pakCheckId(pfs) == ERROR_NEW_PACK) {
         return ERROR_NEW_PACK;
     }
+    /* The directory in bank zero gives us the first page of the file. */
     if (pfs->activeBank != 0) {
         pfs->activeBank = 0;
-        ret = func_800C4180(pfs);
+        ret = pakSelectBank(pfs);
         if (ret != 0) {
             return ret;
         }
     }
-    ret = func_800C41F0(pfs->queue, pfs->channel, pfs->dirTable + fileNo, (unsigned char *)&dir);
+    ret = pakReadBlock(pfs->queue, pfs->channel, pfs->dirTable + fileNo, (unsigned char *)&dir);
     if (ret != 0) {
         return ret;
     }
-    if (dir.start.value < pfs->inodeStart ||
+    if (dir.start.value < pfs->firstDataPage ||
         dir.start.at.bank >= pfs->banks ||
         dir.start.at.page <= 0 ||
         dir.start.at.page >= PAGES_PER_BANK) {
@@ -75,14 +76,15 @@ int func_800BE10C(PakState *pfs, int fileNo, unsigned char flag, int offset,
         }
         return ERROR_INCONSISTENT;
     }
-    if (flag == FLAG_READ && !(dir.status & DIR_STATUS_OCCUPIED)) {
-        return ERROR_BAD_DATA;
+    if (flag == FLAG_READ && !(dir.status & DIR_STATUS_WRITTEN)) {
+        return ERROR_NOT_WRITTEN;
     }
-    bank = 0xFF;
+    /* Follow the page chain to the requested offset. */
+    bank = PAK_NO_BANK;
     curBlock = offset / BLOCK_SIZE;
     curPage = dir.start;
     while (curBlock >= BLOCKS_PER_PAGE) {
-        ret = func_800BE010(pfs, &bank, &inode, &curPage);
+        ret = pakNextPage(pfs, &bank, &inode, &curPage);
         if (ret != 0) {
             return ret;
         }
@@ -90,9 +92,10 @@ int func_800BE10C(PakState *pfs, int fileNo, unsigned char flag, int offset,
     }
     sizeInBlocks = sizeInBytes / BLOCK_SIZE;
     buffer = dataBuffer;
+    /* Transfer one block at a time, switching banks as the chain requires. */
     while (sizeInBlocks > 0) {
         if (curBlock == BLOCKS_PER_PAGE) {
-            ret = func_800BE010(pfs, &bank, &inode, &curPage);
+            ret = pakNextPage(pfs, &bank, &inode, &curPage);
             if (ret != 0) {
                 return ret;
             }
@@ -100,16 +103,16 @@ int func_800BE10C(PakState *pfs, int fileNo, unsigned char flag, int offset,
         }
         if (pfs->activeBank != curPage.at.bank) {
             pfs->activeBank = curPage.at.bank;
-            ret = func_800C4180(pfs);
+            ret = pakSelectBank(pfs);
             if (ret != 0) {
                 return ret;
             }
         }
         blockNo = curPage.at.page * BLOCKS_PER_PAGE + curBlock;
         if (flag == FLAG_READ) {
-            ret = func_800C41F0(pfs->queue, pfs->channel, blockNo, buffer);
+            ret = pakReadBlock(pfs->queue, pfs->channel, blockNo, buffer);
         } else {
-            ret = func_800C4580(pfs->queue, pfs->channel, blockNo, buffer, 0);
+            ret = pakWriteBlock(pfs->queue, pfs->channel, blockNo, buffer, 0);
         }
         if (ret != 0) {
             return ret;
@@ -118,14 +121,15 @@ int func_800BE10C(PakState *pfs, int fileNo, unsigned char flag, int offset,
         curBlock++;
         sizeInBlocks--;
     }
-    if (flag == FLAG_WRITE && !(dir.status & DIR_STATUS_OCCUPIED)) {
-        dir.status |= DIR_STATUS_OCCUPIED;
+    /* Allow reads once the first write has succeeded. */
+    if (flag == FLAG_WRITE && !(dir.status & DIR_STATUS_WRITTEN)) {
+        dir.status |= DIR_STATUS_WRITTEN;
         pfs->activeBank = 0;
-        ret = func_800C4180(pfs);
+        ret = pakSelectBank(pfs);
         if (ret != 0) {
             return ret;
         }
-        ret = func_800C4580(pfs->queue, pfs->channel, pfs->dirTable + fileNo, (unsigned char *)&dir, 0);
+        ret = pakWriteBlock(pfs->queue, pfs->channel, pfs->dirTable + fileNo, (unsigned char *)&dir, 0);
         if (ret != 0) {
             return ret;
         }

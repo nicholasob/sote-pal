@@ -21,14 +21,16 @@ typedef struct {
     unsigned int yieldDataSize;
 } SpTask;
 
-/* guess: bits of SpTask.flags. */
+/* Flags saved in the task descriptor. */
 #define TASK_YIELDED 1
-#define TASK_DP_WAIT 2
+#define TASK_DP_WAIT 2 /* guess: purpose of the bit cleared after a yield request */
 
-unsigned int func_800C08C0(void);
-int func_800C08D0(SpTask *task);
-void func_800C0ADC(SpTask *source);
-void func_800C0C3C(SpTask *task);
-void func_800C0C80(void);
+extern unsigned char gGraphicsYieldBuffer[0xC00];
+extern unsigned char gAudioYieldBuffer[0x400]; /* paired yield buffers in yield_buffers.c */
+
+int coprocessorTaskDidYield(SpTask *task);
+void coprocessorTaskLoad(SpTask *source);
+void coprocessorTaskStart(SpTask *task);
+void coprocessorTaskYield(void);
 
 #endif

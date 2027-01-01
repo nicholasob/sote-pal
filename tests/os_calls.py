@@ -11,6 +11,7 @@ from unicorn import mips_const as reg
 
 from processor import DISABLE, RESTORE, STATUS, Hardware
 from resources import GUARD, RAM, SOURCE, STACK, machine
+from quotes import named
 from rom import BOOT, BUILD, ROOT
 
 ZERO, MOVE = 0x800C9A80, 0x800C9B30
@@ -299,6 +300,7 @@ def registration_controls(good, items, check, sections, memory):
     with TemporaryDirectory(dir=BUILD) as folder:
         draft = Path(folder, Path(routine.file).name)
         for old, new in mistakes:
+            old, new = named(old), named(new)
             if src.count(old) != 1:
                 raise ValueError("stale registration control")
             draft.write_text(src.replace(old, new), newline="\n")

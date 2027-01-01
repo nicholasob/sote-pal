@@ -7,23 +7,23 @@ from linked import guarded_calls
 from resources import GUARD, RAM
 
 LINK_COUNT = 8
-LINK_NEGATIVE = 1
+LINK_JUMP = 1
 NO_LINK = 9999
 WAYPOINT_SIZE = 0x6C
 STEP_SIZE = 0x0C
 
 GLAD_COUNT = 52
 GLAD_DIRECTED_LINKS = 110
-GLAD_POS = 0x800DE8C8       # Vec3 D_800DE8C8[52] in src/navigation.c
-GLAD_LINKS = 0x800DEB38     # int  D_800DEB38[52][8] in src/navigation.c
+GLAD_POS = 0x800DE8C8       # Vec3 D_800DE8C8[52] in src/boss.c
+GLAD_LINKS = 0x800DEB38     # int  D_800DEB38[52][8] in src/boss.c
 
 BUILD_GRAPH = 0x800055D8    # func_800055D8 (src/aim.c)
 SHORTEST_HOP = 0x80005724   # func_80005724 (src/aim.c)
 VEC3_COPY = 0x8000EF6C      # vec3Copy (src/geometry.c)
 VEC3_SUB = 0x8000F040       # vec3Subtract (src/geometry.c)
 VEC3_LEN = 0x8000F0A4       # vec3Length (src/geometry.c)
-SQRT_FLOAT = 0x800BE510     # sqrtf (src/main/800BE510.c)
-NAV_DATA = 0x8003DDF4       # matched 8-byte routine carrying src/navigation.c .data
+SQRT_FLOAT = 0x800BE510     # sqrtf (src/math/sqrt.c)
+NAV_DATA = 0x8003DDF4       # matched 8-byte routine carrying src/boss.c .data
 
 CODE_ROUTINES = {BUILD_GRAPH, SHORTEST_HOP, VEC3_COPY, VEC3_SUB, VEC3_LEN, SQRT_FLOAT}
 ROUTINES = CODE_ROUTINES | {NAV_DATA}
@@ -68,7 +68,7 @@ def _reference_dijkstra(positions, links, start, goal):
         path.append(prev[path[-1]])
     path.reverse()
     hop = path[1]
-    flag = next(LINK_NEGATIVE if raw < 0 else 0 for raw in links[start] if raw != NO_LINK and abs(raw) == hop)
+    flag = next(LINK_JUMP if raw < 0 else 0 for raw in links[start] if raw != NO_LINK and abs(raw) == hop)
     return hop, flag, dist[goal], path
 
 
@@ -98,7 +98,7 @@ def exercise(results, sections):
                 else:
                     directed += 1
                     dest = abs(target)
-                    want_flag = LINK_NEGATIVE if target < 0 else 0
+                    want_flag = LINK_JUMP if target < 0 else 0
                     if links[j] != dest or flags[j] != want_flag:
                         raise ValueError(f"waypoint {i}[{j}] got ({links[j]}, {flags[j]}), expected ({dest}, {want_flag})")
                     want_len = math.dist(pos, positions[dest])
@@ -107,7 +107,7 @@ def exercise(results, sections):
         if expected_directed is not None and directed != expected_directed:
             raise ValueError(f"expected {expected_directed} directed links, found {directed}")
 
-    # 1. Read verified navigation.c tables directly from the loaded ELF and guard buffers.
+    # 1. Read verified boss.c tables directly from the loaded ELF and guard buffers.
     glad_pos_bytes = read_bytes(GLAD_POS, GLAD_COUNT * 12)
     glad_links_bytes = read_bytes(GLAD_LINKS, GLAD_COUNT * LINK_COUNT * 4)
     glad_pos = [struct.unpack_from(">3f", glad_pos_bytes, i * 12) for i in range(GLAD_COUNT)]

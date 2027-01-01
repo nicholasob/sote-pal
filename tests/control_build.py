@@ -8,11 +8,11 @@ from pathlib import Path
 import tempfile
 from unittest.mock import patch
 
-from elftools.elf.elffile import ELFFile
 from ido_linker import linker_path, link_objects
 
 import assembly
 from rom import BUILD, ROOT
+from variables import ELFFile
 
 
 def snapshot(root):

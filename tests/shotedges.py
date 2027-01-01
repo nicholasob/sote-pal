@@ -4,18 +4,18 @@ import struct
 
 from linked import CallBuffers, guarded_calls
 from placecalls import (
-    AREA_SIZE, COLLISION_STATE, ITEM_NEIGHBORS, ITEM_NODE_9, MESH_SIZE,
+    AREA_SIZE, COLLISION_STATE, ITEM_NEIGHBORS, ITEM_SCENERY, MESH_SIZE,
     NODE_MESHES, NODE_SIZE, RAY_BACKFACE, VERTEX_ARRAY,
 )
 from resources import RAM
 
-TROOP_SHOOT = 0x800B20C0        # func_800B20C0 (src/troop_motion.c)
-TROOP_STATE = 0x800B1018        # func_800B1018 (src/troop_motion.c)
+TROOP_SHOOT = 0x800B20C0        # func_800B20C0 (src/trooper.c)
+TROOP_STATE = 0x800B1018        # func_800B1018 (src/trooper.c)
 
 # Verified linked .data and shared runtime state.
-TROOP_WATCHED = 0x800E7374      # Troop *D_800E7374 (src/troop_motion.c .data)
-TROOP_SHOTS = 0x800E7A80        # TroopShot D_800E7A80[7] (140 B, src/troop_motion.c .data)
-SHOT_CURSOR = 0x800DE0E0        # short D_800DE0E0[6] (src/racer_math.c .data)
+TROOP_WATCHED = 0x800E7374      # Troop *D_800E7374 (src/trooper.c .data)
+TROOP_SHOTS = 0x800E7A80        # TroopShot D_800E7A80[7] (140 B, src/trooper.c .data)
+SHOT_CURSOR = 0x800DE0E0        # short D_800DE0E0[6] (src/shot.c .data)
 SHOT_FIRST = 0x800DE0EC         # short D_800DE0EC[6]
 SHOT_END = 0x800DE0F8           # short D_800DE0F8[6]
 FRAME_DATA = 0x800E7F90         # first 13 bytes of src/frame_time.c .data
@@ -34,7 +34,7 @@ REQ_CHANNELS = 0x801125A8       # SoundChannel D_801125A8[8]
 DIFFICULTY = 0x80113DFA         # short D_80113100.difficulty
 ACTOR_LISTS = 0x80113E00        # ActorList **D_80113E00
 BOXX_COUNT = 0x80113FF0         # D_80113FE8.count
-BOXX_PTR = 0x80114010           # Boxx *D_80114010
+BOXX_PTR = 0x80114010           # Box *D_80114010
 SHOT_ARRAY = 0x80114430         # Shot *D_80114430
 LEVEL_ID = 0x8013E4E6           # short D_8013E4E6
 
@@ -49,12 +49,12 @@ CHANNEL_SIZE = 0x20
 
 MOTION_PLAY = 1
 MOTION_BLEND = 3
-TROOP_STATE_TURNS = 2
+TROOP_STATE_WALKS = 2
 TROOP_STATE_SHOOTS = 3
-TROOP_GOES_LEFT = 0x1000
-TROOP_GOES_RIGHT = 0x2000
+TROOP_GOES_RIGHT = 0x1000
+TROOP_GOES_LEFT = 0x2000
 TROOP_COUNT = 0xF0000
-LIST_SOLID = 2
+ACTOR_SOLID = 2
 SHOT_IN_USE = 0x10000
 SHOT_NEW = 0x20000
 
@@ -72,7 +72,7 @@ ROUTINES = {
     0x800111BC, 0x80011290,
     0x8000F0A4, 0x8000F1E0, 0x8000F240, 0x8000F2C8, 0x8000F2F4,
     0x800BE510, 0x800C00A0, 0x800C0210,
-    # Area lookup and raycast pipeline (static walls + Boxx + empty Block/Train)
+    # Area lookup and raycast pipeline (static walls + Box + empty Block/Train)
     0x80019038,
     0x80065DF0, 0x80065CF4, 0x80065738, 0x800656B8, 0x80065624,
     0x80035910, 0x800A3BA8,
@@ -189,7 +189,7 @@ def exercise(results, sections):
     wall_nbr = mem.alloc(8)
     mem.store(wall_nbr, "II", wall_area, 0)
     mem.store(wall_area, "I3fIhh", 2, 0.0, 0.0, 0.0, 0, 0, 0)
-    mem.store(wall_area + 0x18, "3B", ITEM_NEIGHBORS, ITEM_NODE_9, 0)
+    mem.store(wall_area + 0x18, "3B", ITEM_NEIGHBORS, ITEM_SCENERY, 0)
     mem.store(wall_area + 0x38, "3I", wall_nbr, wall_node, 0)
 
     # Neighbor list [open_area, wall_area] triggers func_80065738's stale-*actor edge case:
@@ -221,7 +221,7 @@ def exercise(results, sections):
 
     humn_list = mem.alloc(ACTOR_LIST_SIZE)
     trop_list = mem.alloc(ACTOR_LIST_SIZE)
-    mem.store(humn_list, "IiiiI5I", _tag(b"Humn"), LIST_SOLID, 0, ACTOR_SIZE, humns, 0, 0, 0, 0, 0)
+    mem.store(humn_list, "IiiiI5I", _tag(b"Humn"), ACTOR_SOLID, 0, ACTOR_SIZE, humns, 0, 0, 0, 0, 0)
     mem.store(trop_list, "IiiiI5I", _tag(b"Trop"), 0, 0, TROOP_SIZE, 0, 0, 0, 0, 0, 0)
     list_ptrs = mem.alloc(12)
     mem.store(list_ptrs, "III", humn_list, trop_list, 0)
@@ -328,7 +328,7 @@ def exercise(results, sections):
         else:
             expect(REQ_CHANNELS, "i", -1)
             if expect_turn:
-                expect(troop + 0x78, "i", TROOP_STATE_TURNS)
+                expect(troop + 0x78, "i", TROOP_STATE_WALKS)
                 s = seed
                 s, _ = _lcg_signed(s)
                 s, _ = _lcg_signed(s)
@@ -338,7 +338,7 @@ def exercise(results, sections):
                 want_side = 0
                 if side_gate < 0.75:
                     s, side_pick = _lcg_unit(s)
-                    want_side = TROOP_GOES_LEFT if side_pick < 0.5 else TROOP_GOES_RIGHT
+                    want_side = TROOP_GOES_RIGHT if side_pick < 0.5 else TROOP_GOES_LEFT
                 got_t, = mem.load(troop + 0x80, "f")
                 got_opts, = mem.load(troop + 0x74, "I")
                 if not _near(got_t, want_t) or (got_opts & (TROOP_GOES_LEFT | TROOP_GOES_RIGHT)) != want_side:
@@ -366,7 +366,7 @@ def exercise(results, sections):
              want_pos=(0.8, 2.7, 3.75), want_areas=wall_nbr, want_last_time=0.5, seed=21)
 
     # 3. Core firing-choice edges on kind 0:
-    #    3a. Static wall blocks normal trooper -> TROOP_STATE_TURNS + STEP_ASIDE + lastTime updated.
+    #    3a. Static wall blocks normal trooper -> TROOP_STATE_WALKS + STEP_ASIDE + lastTime updated.
     for seed in (1, 17, 29):
         setup_troop(area=wall_area, options=TROOP_GOES_LEFT | TROOP_GOES_RIGHT, seed=seed)
         run_shot(f"wall blocked seed={seed}", 0, (0.0, 40.0, 3.75), expect_fire=False,
@@ -392,12 +392,12 @@ def exercise(results, sections):
     run_shot("null target hits wall", 0, (0.0, 40.0, 3.75), expect_fire=True, expect_sound=True,
              expect_wall_write=True, want_pos=(0.8, 2.7, 3.75), want_last_time=0.5, seed=27)
 
-    #    3f. Real func_80065738 stale-*actor: open_area Boxx at y=30, closer wall_area wall at y=20.
+    #    3f. Real func_80065738 stale-*actor: open_area Box at y=30, closer wall_area wall at y=20.
     setup_troop(area=stale_area, target=box0, has_box=True, seed=31)
-    run_shot("stale Boxx == target fires through wall", 0, (0.0, 40.0, 3.75), expect_fire=True,
+    run_shot("stale Box == target fires through wall", 0, (0.0, 40.0, 3.75), expect_fire=True,
              expect_sound=True, expect_wall_write=True, want_pos=(0.8, 2.7, 3.75), want_last_time=0.5, seed=31)
     setup_troop(area=stale_area, target=humn_target, has_box=True, seed=31)
-    run_shot("stale Boxx != target turns", 0, (0.0, 40.0, 3.75), expect_fire=False,
+    run_shot("stale Box != target turns", 0, (0.0, 40.0, 3.75), expect_fire=False,
              expect_turn=True, expect_wall_write=True, want_last_time=0.5, seed=31)
 
     # 4. Kind 2 bypasses func_80065DF0 completely (distance == 0.0 <= 0.0) and fires through wall.

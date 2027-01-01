@@ -274,17 +274,17 @@ def _run_case(code, sizes, label, override_val, save_slot, count_ticks, cpu_rate
     verify(0x80112290, struct.pack(">I", 0x800F0B40))
     heap_base, heap_cur, heap_len = get(0x80112298, "3I")
     if heap_base != 0x800F0B40 or heap_len != 0x21728 or not (0 < heap_cur - heap_base <= heap_len):
-        raise ValueError(f"{label}: bad audioHeap {(hex(heap_base), hex(heap_cur), hex(heap_len))}")
-    verify(0x800D11DC, struct.pack(">I", 0xD0))             # audioTask.bootCodeSize (D_800CEF30 - D_800CEE60)
-    verify(0x800F00E8, struct.pack(">I", 0x800F0060))       # drvr.head == soundPlayer
+        raise ValueError(f"{label}: bad audio heap {(hex(heap_base), hex(heap_cur), hex(heap_len))}")
+    verify(0x800D11DC, struct.pack(">I", 0xD0))             # bootCodeSize of the audio task (D_800CEF30 - D_800CEE60)
+    verify(0x800F00E8, struct.pack(">I", 0x800F0060))       # drvr.head == the sound player
     verify(0x800F0124, struct.pack(">I", 16))               # drvr.numPVoices
     verify(0x800F012C, struct.pack(">I", out_rate))         # drvr.outputRate
-    verify(0x800F0138, struct.pack(">2I", 0, 0x800F0140))   # dmaState.used=0, free=dmaBuffers
+    verify(0x800F0138, struct.pack(">2I", 0, 0x800F0140))   # sample lists: used=0, free=first buffer
     verify_audio_graph(vm, verify, out_rate, len(bank_bytes))
     if len(dmas) != 1:
         raise ValueError(f"{label}: expected 1 PI DMA, got {dmas}")
     bank_ptr, = get(0x800F00C8, "I")
-    verify(0x800F00C4, struct.pack(">I", bank_ptr + 0x08))  # soundBank == bankFile->bankArray[0]
+    verify(0x800F00C4, struct.pack(">I", bank_ptr + 0x08))  # sound bank == bankArray[0] of its file
     verify(bank_ptr + 0x50, struct.pack(">IiBB", BANK_TABLE + 0x100, 0x200, 1, 1))
     for base in (0x801124A8, 0x801125A8):
         for i in range(8):
@@ -293,13 +293,13 @@ def _run_case(code, sizes, label, override_val, save_slot, count_ticks, cpu_rate
     # 5. VI black flag check (func_800C19B0(1)) and full 4 MB RAM write guard.
     verify(0x800E9100, struct.pack(">H", 0x20))
     writable = (
-        (0x0D11DC, 4),          # audioTask.bootCodeSize (D_800D11D0 + 0x0C)
+        (0x0D11DC, 4),          # bootCodeSize of the audio task (D_800D11D0 + 0x0C)
         (0x0D3EB0, 8),          # D_800D3EB0 scheduler timestamp
         (0x0E7FA8, 8),          # D_800E7FA8 ticks high/low
         (0x0E90D0, 4),          # alGlobals pointer
         (0x0E9100, 2),          # __osViNext->state
-        (0x0F0060, 0x22248),    # ALSndPlayer..audioHeap (0x800F0060..0x801122A7)
-        (0x1124A8, 0x200),      # activeChannels + requestedChannels
+        (0x0F0060, 0x22248),    # sound player to audio heap (0x800F0060..0x801122A7)
+        (0x1124A8, 0x200),      # active + requested channels
         (0x1145C0, 24),         # scheduler queue D_801145C0
         (0x114CD0, 2),          # MAIN_T.state
         (0x116E28 - 0x400, 0x410),  # main thread callee stack + O32 arg homes

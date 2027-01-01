@@ -1,239 +1,271 @@
 #include "print.h"
+#include "routines.h"
+
+/* IEEE-754 big-endian double bitfields in the top 16-bit halfword. */
+#define DOUBLE_EXP_MASK 0x7FF0
+#define DOUBLE_EXP_SHIFT 4
+#define DOUBLE_EXP_SPECIAL 0x7FF        /* exponent for Inf and NaN */
+#define DOUBLE_MANTISSA_HI_MASK 0xF
+#define DOUBLE_EXP_ONE 0x3FF0           /* biased exponent 1023, normalizing into [1, 2) */
+#define DOUBLE_EXP_BIAS_HALF 0x3FE      /* exponent bias for [0.5, 1) scale */
+
+/* Return codes of printFloatClassify. */
+#define FLOAT_CLASS_FINITE (-1)
+#define FLOAT_CLASS_ZERO 0
+#define FLOAT_CLASS_INF 1
+#define FLOAT_CLASS_NAN 2
+
+#define DIGIT_BUDGET 19
 
 static const double pows[] = {
     1e1, 1e2, 1e4, 1e8, 1e16, 1e32, 1e64, 1e128, 1e256
 };
 
-short func_800CE450(short *pex, _Pft *px);
-void func_800CE530(_Pft *px, char code, char *p, short nsig, short xexp);
+short printFloatClassify(short *outExp, _Pft *state);
+void printFloatLayout(_Pft *state, char code, char *digits, short sigDigits, short exponent);
 
-void func_800CDE50(_Pft *args, char type)
+/* Formats a floating-point value for e, f or g specifiers, including NaN and Inf. */
+void printFormatFloat(_Pft *state, char type)
 {
-    char buff[32];
-    char *p = buff;
-    double ldval = args->v.ld;
-    short err;
-    short nsig;
-    short xexp;
+    char digits[32];
+    char *cursor = digits;
+    double value = state->v.ld;
+    short kind;
+    short sigDigits;
+    short exponent;
 
-    if (args->prec < 0) {
-        args->prec = 6;
-    } else if (args->prec == 0 && (type == 'g' || type == 'G')) {
-        args->prec = 1;
+    if (state->prec < 0) {
+        state->prec = 6;
+    } else if (state->prec == 0 && (type == 'g' || type == 'G')) {
+        state->prec = 1;
     }
 
-    err = func_800CE450(&xexp, args);
-    if (err > 0) {
-        func_800C9790(args->s, err == 2 ? "NaN" : "Inf", args->n1 = 3);
+    kind = printFloatClassify(&exponent, state);
+    if (kind > FLOAT_CLASS_ZERO) {
+        bytesCopy(state->s, kind == FLOAT_CLASS_NAN ? "NaN" : "Inf", state->n1 = 3);
         return;
-    } else if (err == 0) {
-        nsig = 0;
-        xexp = 0;
+    } else if (kind == FLOAT_CLASS_ZERO) {
+        sigDigits = 0;
+        exponent = 0;
     } else {
         int i;
         int n;
 
-        if (ldval < 0.0) {
-            ldval = -ldval;
+        if (value < 0.0) {
+            value = -value;
         }
-        xexp = (xexp * 30103) / 100000 - 4;
-        if (xexp < 0) {
-            n = (3 - xexp) & ~3;
-            xexp = -n;
+        /* Estimate the decimal exponent and scale the magnitude by a power of 10000. */
+        exponent = (exponent * 30103) / 100000 - 4;
+        if (exponent < 0) {
+            n = (3 - exponent) & ~3;
+            exponent = -n;
             for (i = 0; 0 < n; n >>= 1, ++i) {
                 if (n & 1) {
-                    ldval *= pows[i];
+                    value *= pows[i];
                 }
             }
-        } else if (0 < xexp) {
+        } else if (0 < exponent) {
             double factor = 1.0;
 
-            xexp &= ~3;
-            for (n = xexp, i = 0; 0 < n; n >>= 1, ++i) {
+            exponent &= ~3;
+            for (n = exponent, i = 0; 0 < n; n >>= 1, ++i) {
                 if (n & 1) {
                     factor *= pows[i];
                 }
             }
-            ldval /= factor;
+            value /= factor;
         }
 
         {
-            int gen = args->prec + (type == 'f' ? xexp + 10 : 6);
+            int maxDigits = state->prec + (type == 'f' ? exponent + 10 : 6);
 
-            if (19 < gen) {
-                gen = 19;
+            if (DIGIT_BUDGET < maxDigits) {
+                maxDigits = DIGIT_BUDGET;
             }
-            for (*p++ = '0'; 0 < gen && 0.0 < ldval; p += 8) {
+            /* Generate whole groups of eight digits. Leave room at the front for a carry. */
+            for (*cursor++ = '0'; 0 < maxDigits && 0.0 < value; cursor += 8) {
                 int j;
-                long lo = (long)ldval;
+                long chunk = (long)value;
 
-                if (0 < (gen -= 8)) {
-                    ldval = (ldval - (double)lo) * 1e8;
+                if (0 < (maxDigits -= 8)) {
+                    value = (value - (double)chunk) * 1e8;
                 }
-                for (p += 8, j = 8; 0 < lo && 0 <= --j; ) {
-                    ldiv_t qr = func_800CEDD0(lo, 10);
+                for (cursor += 8, j = 8; 0 < chunk && 0 <= --j; ) {
+                    ldiv_t qr = divideWord(chunk, 10);
 
-                    *--p = qr.remainder + '0';
-                    lo = qr.quotient;
+                    *--cursor = qr.remainder + '0';
+                    chunk = qr.quotient;
                 }
                 while (0 <= --j) {
-                    *--p = '0';
+                    *--cursor = '0';
                 }
             }
 
-            gen = p - &buff[1];
-            for (p = &buff[1], xexp += 7; *p == '0'; ++p) {
-                --gen, --xexp;
+            maxDigits = cursor - &digits[1];
+            /* Locate the first significant digit and adjust the decimal exponent to match. */
+            for (cursor = &digits[1], exponent += 7; *cursor == '0'; ++cursor) {
+                --maxDigits, --exponent;
             }
-            nsig = args->prec + (type == 'f' ? xexp + 1 : ((type == 'e' || type == 'E') ? 1 : 0));
-            if (gen < nsig) {
-                nsig = gen;
+            sigDigits = state->prec + (type == 'f' ? exponent + 1 : ((type == 'e' || type == 'E') ? 1 : 0));
+            if (maxDigits < sigDigits) {
+                sigDigits = maxDigits;
             }
-            if (0 < nsig) {
-                char drop = (nsig < gen && '5' <= p[nsig]) ? '9' : '0';
+            /* Strip trailing zeros or carry the rounding increment through trailing nines. */
+            if (0 < sigDigits) {
+                char drop = (sigDigits < maxDigits && '5' <= cursor[sigDigits]) ? '9' : '0';
                 int n;
 
-                for (n = nsig; p[--n] == drop; ) {
-                    --nsig;
+                for (n = sigDigits; cursor[--n] == drop; ) {
+                    --sigDigits;
                 }
                 if (drop == '9') {
-                    ++p[n];
+                    ++cursor[n];
                 }
                 if (n < 0) {
-                    --p, ++nsig, ++xexp;
+                    --cursor, ++sigDigits, ++exponent;
                 }
             }
         }
     }
 
-    func_800CE530(args, type, p, nsig, xexp);
+    printFloatLayout(state, type, cursor, sigDigits, exponent);
 }
 
-short func_800CE450(short *pex, _Pft *px)
+/*
+ * Tells NaN, infinity, zero and other values apart and stores the exponent that belongs to a fraction from 0.5 to 1.
+ * Subnormal values count as zero.
+ */
+short printFloatClassify(short *outExp, _Pft *state)
 {
-    unsigned short *ps = (unsigned short *)px;
-    short xchar = (ps[0] & 0x7FF0) >> 4;
+    unsigned short *words = (unsigned short *)state;
+    short biasedExp = (words[0] & DOUBLE_EXP_MASK) >> DOUBLE_EXP_SHIFT;
 
-    if (xchar == 0x7FF) {
-        *pex = 0;
-        return ((ps[0] & 0xF) != 0 || ps[1] != 0 || ps[2] != 0 || ps[3] != 0) ? 2 : 1;
-    } else if (xchar > 0) {
-        ps[0] = (ps[0] & ~0x7FF0) | 0x3FF0;
-        *pex = xchar - 0x3FE;
-        return -1;
-    } else if (xchar < 0) {
-        return 2;
+    if (biasedExp == DOUBLE_EXP_SPECIAL) {
+        *outExp = 0;
+        return ((words[0] & DOUBLE_MANTISSA_HI_MASK) != 0 || words[1] != 0 ||
+                words[2] != 0 || words[3] != 0) ? FLOAT_CLASS_NAN : FLOAT_CLASS_INF;
+    } else if (biasedExp > 0) {
+        words[0] = (words[0] & ~DOUBLE_EXP_MASK) | DOUBLE_EXP_ONE;
+        *outExp = biasedExp - DOUBLE_EXP_BIAS_HALF;
+        return FLOAT_CLASS_FINITE;
+    } else if (biasedExp < 0) {
+        return FLOAT_CLASS_NAN;
     } else {
-        *pex = 0;
-        return 0;
+        *outExp = 0;
+        return FLOAT_CLASS_ZERO;
     }
 }
 
-void func_800CE530(_Pft *px, char code, char *p, short nsig, short xexp)
+/* Arranges decimal digits, decimal point, exponent and zero padding for fixed or scientific notation. */
+void printFloatLayout(_Pft *state, char code, char *digits, short sigDigits, short exponent)
 {
     const char point = '.';
 
-    if (nsig <= 0) {
-        nsig = 1, p = "0";
+    if (sigDigits <= 0) {
+        sigDigits = 1, digits = "0";
     }
 
-    if (code == 'f' || ((code == 'g' || code == 'G') && -4 <= xexp && xexp < px->prec)) {
-        ++xexp;
+    /* Fixed notation uses the exponent to place the decimal point. */
+    if (code == 'f' || ((code == 'g' || code == 'G') && -4 <= exponent && exponent < state->prec)) {
+        ++exponent;
         if (code != 'f') {
-            if (!(px->flags & _FNO) && nsig < px->prec) {
-                px->prec = nsig;
+            if (!(state->flags & FMT_ALT) && sigDigits < state->prec) {
+                state->prec = sigDigits;
             }
-            if ((px->prec -= xexp) < 0) {
-                px->prec = 0;
+            if ((state->prec -= exponent) < 0) {
+                state->prec = 0;
             }
         }
-        if (xexp <= 0) {
-            px->s[px->n1++] = '0';
-            if (0 < px->prec || (px->flags & _FNO)) {
-                px->s[px->n1++] = point;
+        /* Keep runs of padding zeros out of the digit buffer. */
+        if (exponent <= 0) {
+            state->s[state->n1++] = '0';
+            if (0 < state->prec || (state->flags & FMT_ALT)) {
+                state->s[state->n1++] = point;
             }
-            if (px->prec < -xexp) {
-                xexp = -px->prec;
+            if (state->prec < -exponent) {
+                exponent = -state->prec;
             }
-            px->nz1 = -xexp;
-            px->prec += xexp;
-            if (px->prec < nsig) {
-                nsig = px->prec;
+            state->nz1 = -exponent;
+            state->prec += exponent;
+            if (state->prec < sigDigits) {
+                sigDigits = state->prec;
             }
-            func_800C9790(&px->s[px->n1], p, px->n2 = nsig);
-            px->nz2 = px->prec - nsig;
-        } else if (nsig < xexp) {
-            func_800C9790(&px->s[px->n1], p, nsig);
-            px->n1 += nsig;
-            px->nz1 = xexp - nsig;
-            if (0 < px->prec || (px->flags & _FNO)) {
-                px->s[px->n1] = point;
-                ++px->n2;
+            bytesCopy(&state->s[state->n1], digits, state->n2 = sigDigits);
+            state->nz2 = state->prec - sigDigits;
+        } else if (sigDigits < exponent) {
+            bytesCopy(&state->s[state->n1], digits, sigDigits);
+            state->n1 += sigDigits;
+            state->nz1 = exponent - sigDigits;
+            if (0 < state->prec || (state->flags & FMT_ALT)) {
+                state->s[state->n1] = point;
+                ++state->n2;
             }
-            px->nz2 = px->prec;
+            state->nz2 = state->prec;
         } else {
-            func_800C9790(&px->s[px->n1], p, xexp);
-            px->n1 += xexp;
-            nsig -= xexp;
-            if (0 < px->prec || (px->flags & _FNO)) {
-                px->s[px->n1++] = point;
+            bytesCopy(&state->s[state->n1], digits, exponent);
+            state->n1 += exponent;
+            sigDigits -= exponent;
+            if (0 < state->prec || (state->flags & FMT_ALT)) {
+                state->s[state->n1++] = point;
             }
-            if (px->prec < nsig) {
-                nsig = px->prec;
+            if (state->prec < sigDigits) {
+                sigDigits = state->prec;
             }
-            func_800C9790(&px->s[px->n1], p + xexp, nsig);
-            px->n1 += nsig;
-            px->nz1 = px->prec - nsig;
+            bytesCopy(&state->s[state->n1], digits + exponent, sigDigits);
+            state->n1 += sigDigits;
+            state->nz1 = state->prec - sigDigits;
         }
     } else {
+        /* Scientific notation puts one digit before the point. */
         if (code == 'g' || code == 'G') {
-            if (nsig < px->prec) {
-                px->prec = nsig;
+            if (sigDigits < state->prec) {
+                state->prec = sigDigits;
             }
-            if (--px->prec < 0) {
-                px->prec = 0;
+            if (--state->prec < 0) {
+                state->prec = 0;
             }
             code = (code == 'g') ? 'e' : 'E';
         }
-        px->s[px->n1++] = *p++;
-        if (0 < px->prec || (px->flags & _FNO)) {
-            px->s[px->n1++] = point;
+        state->s[state->n1++] = *digits++;
+        if (0 < state->prec || (state->flags & FMT_ALT)) {
+            state->s[state->n1++] = point;
         }
-        if (0 < px->prec) {
-            if (px->prec < --nsig) {
-                nsig = px->prec;
+        if (0 < state->prec) {
+            if (state->prec < --sigDigits) {
+                sigDigits = state->prec;
             }
-            func_800C9790(&px->s[px->n1], p, nsig);
-            px->n1 += nsig;
-            px->nz1 = px->prec - nsig;
+            bytesCopy(&state->s[state->n1], digits, sigDigits);
+            state->n1 += sigDigits;
+            state->nz1 = state->prec - sigDigits;
         }
-        p = &px->s[px->n1];
-        *p++ = code;
-        if (0 <= xexp) {
-            *p++ = '+';
+        /* Put the signed exponent after any zeros that complete the fraction. */
+        digits = &state->s[state->n1];
+        *digits++ = code;
+        if (0 <= exponent) {
+            *digits++ = '+';
         } else {
-            *p++ = '-';
-            xexp = -xexp;
+            *digits++ = '-';
+            exponent = -exponent;
         }
-        if (100 <= xexp) {
-            if (1000 <= xexp) {
-                *p++ = xexp / 1000 + '0';
-                xexp %= 1000;
+        if (100 <= exponent) {
+            if (1000 <= exponent) {
+                *digits++ = exponent / 1000 + '0';
+                exponent %= 1000;
             }
-            *p++ = xexp / 100 + '0';
-            xexp %= 100;
+            *digits++ = exponent / 100 + '0';
+            exponent %= 100;
         }
-        *p++ = xexp / 10 + '0';
-        xexp %= 10;
-        *p++ = xexp + '0';
-        px->n2 = p - &px->s[px->n1];
+        *digits++ = exponent / 10 + '0';
+        exponent %= 10;
+        *digits++ = exponent + '0';
+        state->n2 = digits - &state->s[state->n1];
     }
 
-    if ((px->flags & (_FZE | _FMI)) == _FZE) {
-        int n = px->n0 + px->n1 + px->nz1 + px->n2 + px->nz2;
+    if ((state->flags & (FMT_ZERO | FMT_LEFT)) == FMT_ZERO) {
+        int n = state->n0 + state->n1 + state->nz1 + state->n2 + state->nz2;
 
-        if (n < px->width) {
-            px->nz0 = px->width - n;
+        if (n < state->width) {
+            state->nz0 = state->width - n;
         }
     }
 }

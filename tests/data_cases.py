@@ -3,26 +3,27 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 
+from quotes import named
 from rebuild import data_fragments
 from rom import BOOT, BUILD, ROOT
 
 
 def exercise(check, tool, sections, memory, items, asm_units):
-    file = "src/tie_axis.c"
+    file = "src/tie_muzzle.c"
     name = "D_800E3078"
     source = (ROOT / file).read_text()
     if source.count("-1.0f") != 1:
         raise ValueError("stale vector control")
     cases = (
         (source.replace("-1.0f", "1.0f"), ".data differs at 800E3080"),
-        (source.replace(name, "D_800E307C"), "unmapped definition D_800E307C"),
-        ("float D_800E3078 = 0, D_800E307C = 0, D_800E3080 = -1;", "unreferenced definition"),
+        (source.replace(named(name), "D_800E307C"), "unmapped definition D_800E307C"),
+        (f"float {named(name)} = 0, D_800E307C = 0, D_800E3080 = -1;", "unreferenced definition"),
         (source + "\nint other;", "unexpected .bss"),
         (source + "\nint other(void) {return 1;}", "unexpected .text"),
-        ("extern int x; int *D_800E3078 = &x;", "unexpected .rel.data"),
+        (f"extern int x; int *{named(name)} = &x;", "unexpected .rel.data"),
     )
     with tempfile.TemporaryDirectory(dir=BUILD) as folder:
-        draft = Path(folder, "tie_axis.c")
+        draft = Path(folder, "tie_muzzle.c")
         for text, reason in cases:
             draft.write_text(text, newline="\n")
             try:
@@ -100,14 +101,15 @@ def state_faults(check, tool, sections, memory, items, asm_units):
         ("src/overlay_state.c", "int D_800D12E0 = 0;", "", "unmapped definition D_800D12E4 at 800D12E0"),
         ("src/overlay_state.c", "D_800D12E0 = 0;", "D_800D12E0 = 1;", ".data differs at 800D12E3"),
         ("src/overlay_state.c", "D_800D12D4 = { 75, 75 }", "D_800D12D4 = { 45, 75 }", ".data differs at 800D12D5"),
-        ("src/racer_state.c", "short D_800DE000 = 0;", "short D_800DE000 = 1;", ".data differs at 800DE001"),
-        ("src/racer_state.c", "-827.0f", "-826.0f", ".data differs at 800DDF12"),
-        ("src/menu_state.c", "short D_800DE2B8 = -1;", "short D_800DE2B8 = 0;", ".data differs at 800DE2B8"),
+        ("src/bike_state.c", "short D_800DE000 = 0;", "short D_800DE000 = 1;", ".data differs at 800DE001"),
+        ("src/bike_state.c", "-827.0f", "-826.0f", ".data differs at 800DDF12"),
+        ("src/menu_state.c", "short D_800DE2B8 = MENU_PAGE_NONE;", "short D_800DE2B8 = MENU_PAGE_TITLE;", ".data differs at 800DE2B8"),
         ("src/control_layouts.c", "LAYOUT_3(1),", "LAYOUT_3(0),", ".data differs at 800E7E69"),
         ("src/control_layouts.c", ", LAYOUT_4(1)", "", ".data differs at 800E7F29"),
     )
     with tempfile.TemporaryDirectory(dir=BUILD) as folder:
         for file, old, new, reason in faults:
+            old, new = named(old), named(new)
             draft = Path(folder) / Path(file).name
             source = (ROOT / file).read_text()
             if source.count(old) != 1:
@@ -166,7 +168,7 @@ def read_only_faults(check, tool, sections, memory):
     with tempfile.TemporaryDirectory(dir=BUILD) as folder:
         draft = Path(folder) / "nan.c"
         for code, reason in faults:
-            draft.write_text(header + code, newline="\n")
+            draft.write_text(header + named(code), newline="\n")
             try:
                 check.data_object(file, draft, tool, sections, memory)
             except ValueError as exc:

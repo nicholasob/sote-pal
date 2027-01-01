@@ -9,13 +9,13 @@
  */
 typedef int FixedMat4[4][4];
 
-void func_800CB430(const Mat4 m, FixedMat4 out);
-void func_800CB530(Mat4 out);
-void func_800CB5B8(FixedMat4 out);
-void func_800CB5E8(Mat4 out, const FixedMat4 m);
-void func_800C1D30(Mat4 out, unsigned short *wScale, float fieldOfView, float aspect,
-                   float near, float far, float scale);
-void func_800C1F60(FixedMat4 out, unsigned short *wScale, float fieldOfView, float aspect,
-                   float near, float far, float scale);
+void fixedMat4FromMat4(const Mat4 m, FixedMat4 out);
+void mat4SetIdentity(Mat4 out);
+void fixedMat4SetIdentity(FixedMat4 out);
+void fixedMat4ToMat4(Mat4 out, const FixedMat4 m);
+void mat4SetPerspective(Mat4 out, unsigned short *wScale, float fieldOfView, float aspect,
+                        float near, float far, float scale);
+void fixedMat4SetPerspective(FixedMat4 out, unsigned short *wScale, float fieldOfView, float aspect,
+                             float near, float far, float scale);
 
 #endif

@@ -28,12 +28,21 @@ typedef struct ALPlayer_s {
     void *clientData;           /* 0x04 */
     ALVoiceHandler handler;     /* 0x08 */
     int callTime;               /* 0x0C: guess: unused in PAL main audio path */
-    int samplesLeft;            /* 0x10 */
+    int nextSample;             /* 0x10, sample at which the handler is called again */
 } ALPlayer;
 typedef ALPlayer Player;
 
 typedef Acmd *(*ALCmdHandler)(void *filter, short *outp, int outCount, int sampleOffset, Acmd *p);
 typedef int (*ALSetParam)(void *filter, int paramID, void *param);
+
+/* Filter kind tags stored in ALFilter.type. */
+#define AUDIO_FILTER_LOAD     0
+#define AUDIO_FILTER_RESAMPLE 1
+#define AUDIO_FILTER_SAVE     3
+#define AUDIO_FILTER_ENVELOPE 4
+#define AUDIO_FILTER_EFFECT   5
+#define AUDIO_FILTER_AUX_BUS  6
+#define AUDIO_FILTER_MAIN_BUS 7
 
 typedef struct ALFilter_s {
     struct ALFilter_s *source;  /* 0x00 */
@@ -45,10 +54,10 @@ typedef struct ALFilter_s {
 } ALFilter;
 typedef ALFilter Filter;
 
-/* 0x1C-byte update record allocated by func_800BF020 and pooled by func_800BED60/800BED48. */
+/* 0x1C-byte update record allocated by synthInit and pooled by synthAllocateUpdate and synthFreeUpdate. */
 typedef struct ALParam_s {
     struct ALParam_s *next;     /* 0x00 */
-    int delta;                  /* 0x04 */
+    int sampleTime;             /* 0x04, sample from which the change holds */
     short type;                 /* 0x08 */
     short unity;                /* 0x0A */
     union {
@@ -98,6 +107,13 @@ typedef struct {
     ALRawLoop *loop;            /* 0x00 */
 } ALRAWWaveInfo;
 
+/* Sample encoding tags stored in ALWaveTable.type. */
+#define AL_ADPCM_WAVE 0
+#define AL_RAW16_WAVE 1
+
+/* Flag set in ALWaveTable, ALSound, ALInstrument and ALBank once file offsets are relocated. */
+#define BANK_PATCHED 1
+
 typedef struct {
     unsigned char *base;        /* 0x00 */
     int len;                    /* 0x04 */
@@ -108,6 +124,18 @@ typedef struct {
         ALRAWWaveInfo rawWave;
     } waveInfo;                 /* 0x0C */
 } ALWaveTable;
+
+/* Sentinel in ALLoadFilter.loopCount for an infinite loop. */
+#define LOOP_FOREVER (-1)
+
+/* RSP state buffer sizes in bytes for decoder, resampler and envelope mixer filters. */
+#define ADPCM_STATE_BYTES    0x20
+#define RESAMPLE_STATE_BYTES 0x20
+#define ENVMIX_STATE_BYTES   0x50
+
+/* Run state stored in ALResampler.motion and ALEnvMixer.motion. */
+#define AL_STOPPED 0
+#define AL_PLAYING 1
 
 /* 0x48-byte decoder filter embedded at PVoice +0x10. */
 typedef struct {
@@ -135,8 +163,8 @@ typedef struct {
     int upitch;                 /* 0x1C */
     float delta;                /* 0x20 */
     int first;                  /* 0x24 */
-    void *ctrlList;             /* 0x28: guess: unused list head zeroed in func_800C56BC */
-    void *ctrlTail;             /* 0x2C: guess: unused list tail zeroed in func_800C56BC */
+    void *ctrlList;             /* 0x28: guess: unused list head zeroed in resamplerInit */
+    void *ctrlTail;             /* 0x2C: guess: unused list tail zeroed in resamplerInit */
     int motion;                 /* 0x30 */
 } ALResampler;
 
@@ -161,13 +189,13 @@ typedef struct {
     int first;                  /* 0x38 */
     ALParam *ctrlList;          /* 0x3C */
     ALParam *ctrlTail;          /* 0x40 */
-    ALFilter **sources;         /* 0x44: guess: zeroed in func_800C57EC */
+    ALFilter **sources;         /* 0x44: guess: zeroed in envelopeMixerInit */
     int motion;                 /* 0x48 */
 } ALEnvMixer;
 
 struct Voice;
 
-/* 0xDC-byte physical voice allocated by func_800BF020. */
+/* 0xDC-byte physical voice allocated by synthInit. */
 typedef struct PVoice {
     Link link;                  /* 0x00 */
     struct Voice *vvoice;       /* 0x08 */
@@ -211,7 +239,10 @@ typedef struct ALSynConfig_s {
     int *params;                /* 0x20 */
 } ALSynConfig;
 
-/* func_800BF020 installs the output filter and both buses. */
+/* Output slice limit stored in ALSynth.maxOutSamples (matches 0x140-byte DMEM buffers). */
+#define SYNTH_MAX_OUT_SAMPLES 160
+
+/* synthInit installs the output filter and both buses. */
 typedef struct ALSynth_s {
     ALPlayer *head;             /* 0x00 */
     Link pFreeList;             /* 0x04 */
@@ -236,7 +267,7 @@ typedef struct {
     ALSynth drvr;               /* 0x00..0x4B */
 } ALGlobals;
 
-/* guess: filter command IDs inferred from voice, mixer and effect switch cases. */
+/* ALParam.type and ALFilter.setParam use the same command numbers in their switch cases. */
 #define AL_FILTER_FREE_VOICE      0
 #define AL_FILTER_SET_SOURCE      1
 #define AL_FILTER_ADD_SOURCE      2
@@ -254,17 +285,29 @@ typedef struct {
 #define AL_FILTER_STOP_VOICE      15
 #define AL_FILTER_SET_FXAMT       16
 
-extern ALGlobals *D_800E90D0;
+extern ALGlobals *gAudioGlobals;
 
-extern void func_800BE880(Link *ln);
-extern void func_800BE8B0(Link *ln, Link *to);
-void *func_800BE820(unsigned char *file, int line, ALHeap *hp, int num, int size);
+extern void audioLinkRemove(Link *ln);
+extern void audioLinkInsert(Link *ln, Link *to);
+void *audioHeapAllocate(unsigned char *file, int line, ALHeap *heap, int num, int size);
 
-int func_800BEC58(ALSynth *synth, int micros);
-void func_800BECB0(ALSynth *synth, PVoice *pvoice);
-void func_800BECE8(ALSynth *drvr);
-void func_800BED48(ALParam *param);
-ALParam *func_800BED60(void);
-void func_800CCEA0(ALFilter *f, ALCmdHandler h, ALSetParam p, int type);
+int synthTimeToAlignedSamples(ALSynth *synth, int micros);
+void synthRetireVoice(ALSynth *synth, PVoice *pvoice);
+void synthReclaimVoices(ALSynth *drvr);
+void synthFreeUpdate(ALParam *param);
+ALParam *synthAllocateUpdate(void);
+void audioFilterInit(ALFilter *filter, ALCmdHandler handler, ALSetParam setParam, int type);
+
+extern void audioCopyBytes(void *src, void *dst, int len);
+void audioOpen(ALGlobals *g, ALSynConfig *c);
+void audioHeapInit(ALHeap *hp, unsigned char *base, int len);
+unsigned int audioOutputBytesLeft(void);
+void synthClose(Synth *drvr);
+void synthVoiceFree(Synth *drvr, Voice *voice);
+void synthVoiceSetEffectMix(Synth *drvr, Voice *voice, unsigned char fxmix);
+void synthVoiceSetPan(Synth *drvr, Voice *voice, unsigned char pan);
+void synthVoiceSetPitch(Synth *drvr, Voice *voice, float pitch);
+void synthVoiceStart(Synth *drvr, Voice *voice, void *table);
+void synthVoiceStop(Synth *drvr, Voice *voice);
 
 #endif

@@ -20,7 +20,7 @@ CALLEE_SAVED = (*range(reg.UC_MIPS_REG_S0, reg.UC_MIPS_REG_S7 + 1),
 LIVE_COMPRESSED = (
     (0x80114978, 8),   # rebuildHuffman ($s0, $s1) at SP=0x80114970
     (0x80114998, 8),   # updateHuffman ($s0, $ra) at SP=0x80114980
-    (0x801149B8, 40),  # decodeMain ($s0..$s7, $fp, $ra) at SP=0x801149A0
+    (0x801149B8, 40),  # decodeHuffmanLzss ($s0..$s7, $fp, $ra) at SP=0x801149A0
     (0x801149F4, 8),   # loadMain ($ra, $a2) at SP=0x801149E0
 )
 LIVE_RAW = ((0x801149F4, 4),)  # loadMain ($ra) at SP=0x801149E0
@@ -82,7 +82,7 @@ def _check_pre_clear_stack(vm, poison, live_ranges, saved_ra, saved_regs=None, *
                               (*range(reg.UC_MIPS_REG_S0, reg.UC_MIPS_REG_S7 + 1), reg.UC_MIPS_REG_FP)]
             actual_saved = [word(0x801149B8 + 4 * i) for i in range(9)]
             if actual_saved != expected_saved:
-                raise ValueError(f"decodeMain saved register mismatch: {actual_saved} != {expected_saved}")
+                raise ValueError(f"decodeHuffmanLzss saved register mismatch: {actual_saved} != {expected_saved}")
     return window
 
 
@@ -365,7 +365,7 @@ def placement(results):
     """Make sure missing table bytes cannot fall back to the original."""
     group = [r for r in results if r.item.address < MAIN]
     parts = loader_parts(group)
-    item = next(r for r in group if r.item.symbol == "decodeMain")
+    item = next(r for r in group if r.item.symbol == "decodeHuffmanLzss")
     start = max(a for a in parts if a <= DISTANCE_TABLES)
     blob = parts[start]
     cases = [

@@ -1,5 +1,5 @@
-#include "processor.h"
 #include "machine.h"
+#include "processor.h"
 
 #define CACHE_BASE 0x80000000U
 #define DCACHE_SIZE 0x2000
@@ -9,7 +9,7 @@
 
 /* Invalidate a DMA target. Preserve dirty bytes outside the target on
  * either partial line by writing those lines back before invalidation. */
-void func_800BE520(void *address, int size)
+void cacheInvalidateData(void *address, int size)
 {
     unsigned int line = (unsigned int)address;
     unsigned int last = line + size;
@@ -18,7 +18,7 @@ void func_800BE520(void *address, int size)
         return;
     }
     if (size >= DCACHE_SIZE) {
-        func_800BF320();
+        cacheWriteBackAllData();
         return;
     }
     if (line >= last) {
@@ -51,7 +51,7 @@ void func_800BE520(void *address, int size)
 }
 
 /* Write back and invalidate the entire data cache by index. */
-void func_800BF320(void)
+void cacheWriteBackAllData(void)
 {
     unsigned int line;
 
@@ -61,7 +61,7 @@ void func_800BF320(void)
 }
 
 /* Write data back before a device reads the range. */
-void func_800C2010(void *address, int size)
+void cacheWriteBackData(void *address, int size)
 {
     unsigned int line = (unsigned int)address;
     unsigned int end = line + size;
@@ -70,7 +70,7 @@ void func_800C2010(void *address, int size)
         return;
     }
     if (size >= DCACHE_SIZE) {
-        func_800BF320();
+        cacheWriteBackAllData();
     } else if (line < end) {
         line &= ~(DLINE - 1);
         do {
@@ -83,7 +83,8 @@ void func_800C2010(void *address, int size)
     }
 }
 
-void func_800C9900(void *address, int size)
+/* Invalidates instruction cache lines covering a range, or the entire cache if >= 16 KB. */
+void cacheInvalidateInstructions(void *address, int size)
 {
     unsigned int line = (unsigned int)address;
     unsigned int end = line + size;

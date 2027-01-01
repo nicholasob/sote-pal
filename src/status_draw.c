@@ -1,25 +1,30 @@
-#include "counter.h"
-#include "glyph.h"
-#include "render.h"
+#include "actor.h"
+#include "actor_kinds.h"
 #include "actor_update.h"
-#include "control_layout.h"
 #include "angles.h"
+#include "area.h"
 #include "camera.h"
+#include "control_layout.h"
+#include "debug_display.h"
 #include "frame_time.h"
-#include "hud_state.h"
-#include "input.h"
-#include "pause.h"
 #include "level.h"
+#include "level_state.h"
 #include "menu.h"
-#include "node_state.h"
 #include "overlay.h"
-#include "savegame.h"
+#include "pause.h"
+#include "render.h"
 #include "screen.h"
-#include "sound_driver.h"
 #include "sprite_draw.h"
 #include "stream.h"
+#include "texts.h"
+#include "libc/print.h"
 
-/* guess: the frame queue and status display share one data section. The pointer table follows the three shorts. */
+/*
+ * What is drawn over everything: the pause menu, the bonus screen, the keyboard for names and the displays for the
+ * makers.
+ *
+ * guess: the frame queue and status display share one data section. The pointer table follows the three shorts.
+ */
 
 typedef struct Frame {
     short left, top, right, bottom;
@@ -28,36 +33,37 @@ typedef struct Frame {
 #define FRAME_LIMIT 15
 
 /* guess: the debug display settings belonged with the frame counter. */
-short D_800DDCF0 = 0;           /* debug display mode */
-short D_800DDCF4 = 30;          /* rounded frame rate */
-short D_800DDCF8 = 0;           /* number of frames to draw */
+short gDebugDisplayMode = DEBUG_DISPLAY_OFF; /* DEBUG_DISPLAY_* */
+short gFrameRate = 30;          /* rounded frame rate */
+short gStatusBoxCount = 0;      /* number of queued border boxes */
 
-/* guess: the two render counters belong here. The renderer sets both. */
-unsigned int D_8018D0A0;        /* time spent drawing */
-int D_8018D0A4;                 /* selects G or L on the status display */
-Frame D_8018D0A8[16];
+/* guess: these two words belong here. The renderer sets both. */
+unsigned int gStarDrawCycles;   /* last cycle count around starsDraw, displayed as RSP time */
+int gGraphicsBusy;              /* 1 if the chips were still drawing when renderFrameFinish came: shown as G, else L */
+Frame gStatusBoxes[16];         /* queued border box rectangles drawn with # and $ glyphs */
 /* guess: same capacity as the frames. Only the first 15 colors are written. */
-Color D_8018D128[16];
+Color gStatusBoxColors[16];
 
-void func_800210E0(void)
+/* Resets the recorded drawing cycle counter during render setup. */
+void statusInit(void)
 {
-    D_8018D0A0 = 0;
+    gStarDrawCycles = 0;
 }
 
-/* Remembers a frame for func_80021190. */
-void func_800210EC(short left, short top, short right, short bottom,
-                   short red, short green, short blue, short alpha)
+/* Queue a border for statusDrawBoxes if room remains. */
+void statusQueueBox(short left, short top, short right, short bottom,
+                    short red, short green, short blue, short alpha)
 {
-    if (D_800DDCF8 < FRAME_LIMIT) {
-        D_8018D0A8[D_800DDCF8].left = left;
-        D_8018D0A8[D_800DDCF8].top = top;
-        D_8018D0A8[D_800DDCF8].right = right;
-        D_8018D0A8[D_800DDCF8].bottom = bottom;
-        D_8018D128[D_800DDCF8].red = red;
-        D_8018D128[D_800DDCF8].green = green;
-        D_8018D128[D_800DDCF8].blue = blue;
-        D_8018D128[D_800DDCF8].alpha = alpha;
-        D_800DDCF8++;
+    if (gStatusBoxCount < FRAME_LIMIT) {
+        gStatusBoxes[gStatusBoxCount].left = left;
+        gStatusBoxes[gStatusBoxCount].top = top;
+        gStatusBoxes[gStatusBoxCount].right = right;
+        gStatusBoxes[gStatusBoxCount].bottom = bottom;
+        gStatusBoxColors[gStatusBoxCount].red = red;
+        gStatusBoxColors[gStatusBoxCount].green = green;
+        gStatusBoxColors[gStatusBoxCount].blue = blue;
+        gStatusBoxColors[gStatusBoxCount].alpha = alpha;
+        gStatusBoxCount++;
     }
 }
 
@@ -65,7 +71,7 @@ void func_800210EC(short left, short top, short right, short bottom,
 #define FRAME_ROW_HEIGHT 16
 
 /* Draws the frames with the characters # and $ and forgets them. */
-void func_80021190(Gfx **gfx)
+void statusDrawBoxes(Gfx **gfx)
 {
     int i;
     int j;
@@ -74,52 +80,48 @@ void func_80021190(Gfx **gfx)
     char horizontal[256];       /* guess: same capacity as the menu text buffers. */
     unsigned char unused[0x200]; /* guess: PAL leaves this space below the string untouched. */
 
-    for (i = 0; i < D_800DDCF8; i++) {
-        func_8000D914(D_8018D128[i].red, D_8018D128[i].green, D_8018D128[i].blue, D_8018D128[i].alpha);
-        columns = (D_8018D0A8[i].right - D_8018D0A8[i].left) / FRAME_COLUMN_WIDTH;
-        rows = (D_8018D0A8[i].bottom - D_8018D0A8[i].top) / FRAME_ROW_HEIGHT;
+    for (i = 0; i < gStatusBoxCount; i++) {
+        textSetColor(gStatusBoxColors[i].red, gStatusBoxColors[i].green,
+                     gStatusBoxColors[i].blue, gStatusBoxColors[i].alpha);
+        columns = (gStatusBoxes[i].right - gStatusBoxes[i].left) / FRAME_COLUMN_WIDTH;
+        rows = (gStatusBoxes[i].bottom - gStatusBoxes[i].top) / FRAME_ROW_HEIGHT;
 
         /* Both horizontal edges use this string, even when no full column fits. */
         for (j = 0; j < columns; j++) horizontal[j] = '#';
         horizontal[j] = '\0';
 
-        x = D_8018D0A8[i].left;
-        y = D_8018D0A8[i].top - 1;
-        func_8000D8F8((short)x, y - 1);
-        func_8000E054(gfx, horizontal);
+        x = gStatusBoxes[i].left;
+        y = gStatusBoxes[i].top - 1;
+        textSetPosition((short)x, y - 1);
+        textDraw(gfx, horizontal);
         y += rows * FRAME_ROW_HEIGHT;
-        func_8000D8F8((short)x, y);
-        func_8000E054(gfx, horizontal);
+        textSetPosition((short)x, y);
+        textDraw(gfx, horizontal);
 
-        x = D_8018D0A8[i].left - 1;
-        y = D_8018D0A8[i].top;
+        x = gStatusBoxes[i].left - 1;
+        y = gStatusBoxes[i].top;
         for (j = 0; j < rows; j++) {
-            func_8000D8F8((short)(x - 1), (short)y);
-            func_8000E054(gfx, "$");
-            func_8000D8F8((short)(x + columns * FRAME_COLUMN_WIDTH), (short)y);
-            func_8000E054(gfx, "$");
+            textSetPosition((short)(x - 1), (short)y);
+            textDraw(gfx, "$");
+            textSetPosition((short)(x + columns * FRAME_COLUMN_WIDTH), (short)y);
+            textDraw(gfx, "$");
             y += FRAME_ROW_HEIGHT;
         }
     }
-    D_800DDCF8 = 0;
+    gStatusBoxCount = 0;
 }
 
-#define CYCLES_TO_USEC_SIGNED(cycles) (((long long)(cycles) * 1000000) / D_800E90F0)
+#define CYCLES_TO_USEC_SIGNED(cycles) (((long long)(cycles) * 1000000) / gCounterRate)
 
 #define PLAY_BONUS_SFX(a)                                                           \
     do {                                                                            \
         ratio = (a) / 255.0;                                                        \
         pitch = (float)(ratio * 0.25 + 0.5);                                        \
         vol = (int)((ratio + 0.5) * 25000.0);                                       \
-        func_800072C0(0x7B, 7, pitch, vol, 1);                                      \
+        soundPlay(SOUND_MOTOR, 7, pitch, vol, 1);                                          \
     } while (0)
 
-#define KIND_HUMN 0x48756D6E
-#define KIND_SPDR 0x53706472
-#define KIND_CHOR 0x43686F72
-#define KIND_STFT 0x53746674
-
-/* guess: controller diagram label entry at 0x800DDDCC */
+/* Each controller diagram label uses four bytes at 0x800DDDCC and onward. */
 typedef struct ButtonLabel {
     unsigned char x;
     unsigned char y;
@@ -127,120 +129,131 @@ typedef struct ButtonLabel {
     unsigned char bit;
 } ButtonLabel;
 
-/* guess: external data strings, tables, and menu/HUD state */
-extern char D_80001BB0[];       /* version string */
+/* Strings for the pause menu, bonus screen, keyboard and control diagram. */
+extern char gBuildVersion[];    /* version string */
 
-extern char D_800D4060[];       /* "of" */
-extern char D_800D406C[];       /* "Life" */
-extern char D_800D4074[];       /* "Lives" */
-extern char D_800D4224[];       /* "~cLevel Complete" */
-extern char D_800D4250[];       /* "~cNO" */
-extern char D_800D4264[];       /* "~cPlayer:" */
-extern char D_800D4270[];       /* "~cPress Start to Update Player Data" */
-extern char D_800D4294[];       /* "~cPreviously Saved Data" */
-extern char D_800D42C4[];       /* "~cUpdate Data?           " */
-extern char D_800D42E0[];       /* uppercase/lowercase hint */
-extern char D_800D430C[];       /* uppercase/lowercase hint */
-extern char D_800D4338[];       /* choose a letter hint */
-extern char D_800D4358[];       /* "~cYES" */
-extern char D_800D4360[];       /* "~cspace" */
-extern char D_800D4384[];       /* default Stage Complete */
-extern char D_800D4858[];       /* "~rcancel" */
-extern char D_800D4864[];       /* "~rend" */
-extern char D_800D4984[];       /* "~s~cAll Day" */
-extern char D_800D49B4[];       /* "~s~cChallenge Point Bonus:" */
-extern char D_800D49D0[];       /* "~s~cChallenge Points:" */
-extern char D_800D4A08[];       /* "~s~cDifficulty: Easy" */
-extern char D_800D4A20[];       /* "~s~cDifficulty: Hard" */
-extern char D_800D4A38[];       /* "~s~cDifficulty: Jedi" */
-extern char D_800D4A50[];       /* "~s~cDifficulty: Medium" */
-extern char D_800D4A7C[];       /* "~s~cIncreasing lives to minimum" */
-extern char D_800D4ABC[];       /* "~s~cPlayer:" */
-extern char D_800D4AF8[];       /* "~s~cTime" */
-extern char D_800D4B04[];       /* "~s~cTotal Lives:" */
-extern char D_800D4C1C[];       /* "~~Move" */
-extern char D_800D4CA0[];       /* "~o~cNo Controller" */
-extern char D_800D59A8[];       /* Stage Complete case 4 */
-extern char D_800D59BC[];       /* Stage Complete case 14 */
-extern char D_800D59D0[];       /* Stage Complete case 20 */
-extern char D_800D59E4[];       /* Stage Complete case 21 */
-extern char D_800D59F8[];       /* Stage Complete case 26 */
+extern char gTextLife[];                /* "Life" */
+extern char gTextLives[];               /* "Lives" */
+extern char gTextLevelComplete[];       /* "~cLevel Complete" */
+extern char gTextNo[];                  /* "~cNO" */
+extern char gTextPressStartToUpdate[];  /* "~cPress Start to Update Player Data" */
+extern char gTextSavedData[];           /* "~cPreviously Saved Data" */
+extern char gTextUpdateData[];          /* "~cUpdate Data?           " */
+extern char gTextUpperCaseHint[];       /* case toggle hint shown in lowercase mode */
+extern char gTextLowerCaseHint[];       /* same text at another address, shown in uppercase mode */
+extern char gTextLetterHint[];          /* choose a letter hint */
+extern char gTextYes[];                 /* "~cYES" */
+extern char gTextSpace[];               /* "~cspace" */
+extern char gTextCancel[];              /* "~rcancel" */
+extern char gTextEnd[];                 /* "~rend" */
+extern char gTextTimeAllDay[];          /* "~s~cAll Day" */
+extern char gTextChallengePointBonus[]; /* "~s~cChallenge Point Bonus:" */
+extern char gTextChallengePoints[];     /* "~s~cChallenge Points:" */
+extern char gTextDifficultyEasy[];      /* "~s~cDifficulty: Easy" */
+extern char gTextDifficultyHard[];      /* "~s~cDifficulty: Hard" */
+extern char gTextDifficultyJedi[];      /* "~s~cDifficulty: Jedi" */
+extern char gTextDifficultyMedium[];    /* "~s~cDifficulty: Medium" */
+extern char gTextIncreasingLives[];     /* "~s~cIncreasing lives to minimum" */
+extern char gTextPlayer[];              /* "~s~cPlayer:" */
+extern char gTextTime[];                /* "~s~cTime" */
+extern char gTextTotalLives[];          /* "~s~cTotal Lives:" */
+extern char gTextControlMove[];         /* "~~Move" */
+extern char gTextNoController[];        /* "~o~cNo Controller" */
+extern char gTextCompleteEchoBase[];
+extern char gTextCompleteGall[];
+extern char gTextCompleteFreighter[];
+extern char gTextCompleteFreighter2[];
+extern char gTextCompletePalace[];
 
-extern char D_800D40B4[];
-extern char D_800D4108[];
-extern char D_800D4168[];
-extern char D_800D41BC[];
-extern char D_800D4368[];
-extern char D_800D4398[];
-extern char D_800D43BC[];
-extern char D_800D4B68[];
-extern char D_800D4B6C[];
-extern char D_800D4B7C[];
-extern char D_800D4B88[];
-extern char D_800D4B94[];
-extern char D_800D4BA0[];
-extern char D_800D4BAC[];
-extern char D_800D4BB8[];
-extern char D_800D4BC8[];
-extern char D_800D4BD0[];
-extern char D_800D4BD8[];
-extern char D_800D4BE4[];
-extern char D_800D4BF0[];
-extern char D_800D4BF8[];
-extern char D_800D4C04[];
-extern char D_800D4C10[];
-extern char D_800D4C24[];
-extern char D_800D4C2C[];
-extern char D_800D4C38[];
-extern char D_800D4C44[];
-extern char D_800D4C4C[];
-extern char D_800D4C58[];
-extern char D_800D4C64[];
-extern char D_800D4C70[];
-extern char D_800D4C7C[];
-extern char D_800D4C88[];
-extern char D_800D4C94[];
+extern char gTextSecretOnFootCamera[];
+extern char gTextSecretSkyhookCamera[];
+extern char gTextSecretCrouch[];
+extern char gTextSecretWampas[];
+extern char gTextAdvancedFlight[];
+extern char gTextInvertedFlight[];
+extern char gTextViewLock[];
+extern char gTextControlNothing[];
+extern char gTextControlAccelerate[];
+extern char gTextControlActivate[];
+extern char gTextControlAimLook[];
+extern char gTextControlAutolevel[];
+extern char gTextControlBrakes[];
+extern char gTextControlCamera[];
+extern char gTextControlDecelerate[];
+extern char gTextControlDuck[];
+extern char gTextControlFire[];
+extern char gTextControlHarpoon[];
+extern char gTextControlJetpack[];
+extern char gTextControlJump[];
+extern char gTextControlLeftBrake[];
+extern char gTextControlLeftKick[];
+extern char gTextControlMissile[];
+extern char gTextControlPause[];
+extern char gTextControlRollLeft[];
+extern char gTextControlRollRight[];
+extern char gTextControlRoll[];
+extern char gTextControlRightBrake[];
+extern char gTextControlRightKick[];
+extern char gTextControlStrafeLeft[];
+extern char gTextControlStrafeRight[];
+extern char gTextControlStrafe[];
+extern char gTextControlThrust[];
+extern char gTextControlWeapon[];
 
-/* Pointers into the shared text pool. Each action label uses the same
-   index as its button mask in ControlLayout. */
-char *D_800DDCFC[4] = { D_800D40B4, D_800D4108, D_800D4168, D_800D41BC };
-char *D_800DDD0C[CONTROL_WORDS] = {
-    D_800D43BC, D_800D4398, D_800D4368,
-    D_800D4C24, D_800D4C1C, D_800D4B68, D_800D4B68, D_800D4B68,
-    D_800D4BAC, D_800D4B68, D_800D4B68, D_800D4B68,
+#define PAUSE_SECRET_COUNT 4    /* SECRET_VIEW through SECRET_WAMPAS */
+#define DIAGRAM_BUTTON_COUNT 12 /* labeled controls on the pause controller diagram */
+
+/* Indices into gDiagramActionLabels and ControlLayout.words by control group. */
+#define DIAGRAM_LABEL_VIEW_LOCK 0
+#define DIAGRAM_LABEL_INVERTED 1
+#define DIAGRAM_LABEL_ADVANCED 2
+#define DIAGRAM_LABEL_COMMON_FIRST 3
+#define DIAGRAM_LABEL_HUMAN_FIRST 12
+#define DIAGRAM_LABEL_SPEEDER_FIRST 24
+#define DIAGRAM_LABEL_BIKE_FIRST 31
+#define DIAGRAM_LABEL_TURRET_FIRST 36
+#define DIAGRAM_LABEL_FIGHTER_FIRST 39
+
+#define OPTION_VALUE(row) (((signed char)SLOT.options[(row) / 2] >> (((row) & 1) * 4)) & 0xF)
+#define CONTROLS_OPTION ((signed char)SLOT.options[OPTION_BYTE_CONTROLS] & 0xF)
+
+/* Four unlockable hints in secret number order. */
+char *gPauseSecretLabels[PAUSE_SECRET_COUNT] = {
+    gTextSecretOnFootCamera, gTextSecretSkyhookCamera, gTextSecretCrouch, gTextSecretWampas
+};
+/* Action label strings for the controller diagram, indexed like ControlLayout.words. */
+char *gDiagramActionLabels[CONTROL_WORDS] = {
+    gTextViewLock, gTextInvertedFlight, gTextAdvancedFlight,
+    gTextControlPause, gTextControlMove, gTextControlNothing, gTextControlNothing, gTextControlNothing,
+    gTextControlCamera, gTextControlNothing, gTextControlNothing, gTextControlNothing,
     /* on foot */
-    D_800D4BD0, D_800D4BF0, D_800D4B88, D_800D4C7C, D_800D4C64, D_800D4C70,
-    D_800D4B7C, D_800D4BC8, D_800D4BE4, D_800D4C88, D_800D4C94, D_800D4BAC,
+    gTextControlFire, gTextControlJump, gTextControlAimLook, gTextControlStrafe,
+    gTextControlStrafeLeft, gTextControlStrafeRight, gTextControlActivate, gTextControlDuck,
+    gTextControlJetpack, gTextControlThrust, gTextControlWeapon, gTextControlCamera,
     /* speeder */
-    D_800D4BA0, D_800D4BF8, D_800D4C4C, D_800D4C88, D_800D4BD8, D_800D4BAC, D_800D4BD0,
+    gTextControlBrakes, gTextControlLeftBrake, gTextControlRightBrake, gTextControlThrust,
+    gTextControlHarpoon, gTextControlCamera, gTextControlFire,
     /* bike */
-    D_800D4BA0, D_800D4B6C, D_800D4BAC, D_800D4C04, D_800D4C58,
+    gTextControlBrakes, gTextControlAccelerate, gTextControlCamera, gTextControlLeftKick, gTextControlRightKick,
     /* turret */
-    D_800D4BD0, D_800D4C10, D_800D4BAC,
+    gTextControlFire, gTextControlMissile, gTextControlCamera,
     /* fighter */
-    D_800D4BB8, D_800D4B6C, D_800D4BAC, D_800D4BD0, D_800D4C10,
-    D_800D4C44, D_800D4C2C, D_800D4C38, D_800D4B94
+    gTextControlDecelerate, gTextControlAccelerate, gTextControlCamera, gTextControlFire, gTextControlMissile,
+    gTextControlRoll, gTextControlRollLeft, gTextControlRollRight, gTextControlAutolevel
 };
 
-/* Bit 100 selects a fixed caption instead of a button mask. */
+/* A value of 100 selects the fixed stick caption in place of a button index. */
 #define FIXED_CAPTION 100
-ButtonLabel D_800DDDCC[12] = {
-    {156,  47, 'c', 12}, { 80,  59, 'r',  5}, {235,  59, '~',  4},
-    {235,  86, '~',  3}, {235, 126, '~',  2}, {235, 101, '~',  0},
-    {193,  49, '~',  1}, { 53, 105, 'c', 11}, {235, 180, '~', 15},
-    {175, 205, '~', 14}, {122, 205, 'c', 13}, { 75, 139, 'r', FIXED_CAPTION}
+/* Position, alignment ('c' center, 'r' right, '~' left) and PAD_* bit or FIXED_CAPTION of each label in the diagram. */
+ButtonLabel gDiagramButtonLabels[DIAGRAM_BUTTON_COUNT] = {
+    {156,  47, 'c', PAD_START},     { 80,  59, 'r', PAD_L},         {235,  59, '~', PAD_R},
+    {235,  86, '~', PAD_C_UP},      {235, 126, '~', PAD_C_DOWN},    {235, 101, '~', PAD_C_RIGHT},
+    {193,  49, '~', PAD_C_LEFT},    { 53, 105, 'c', PAD_UP},        {235, 180, '~', PAD_A},
+    {175, 205, '~', PAD_B},         {122, 205, 'c', PAD_Z},         { 75, 139, 'r', FIXED_CAPTION}
 };
-extern float D_800DDE38;        /* bonus screen timer */
-extern int D_800DDE44;          /* bonus lives */
 
-extern double D_800E2230;       /* level elapsed time */
-extern int D_8018D170;          /* yes/no selection */
-extern short D_8018F370;        /* challenge points found */
-extern short D_8018F372;        /* challenge points total */
-
-extern int func_800BFFF0(char *out, const char *fmt, ...);
-
-void func_80021420(Gfx **gfx)
+/* Draws the pause menu, game secrets, quit prompt, pause options, and controller diagram. */
+void pauseDraw(Gfx **gfx)
 {
     int i;
     int j;
@@ -259,350 +272,363 @@ void func_80021420(Gfx **gfx)
     float fy;
     float slide;
     char buf[256];
-    char tmp[256];
+    char scratchBuf[256];
     int xPos;
     int yPos;
 
-    alpha = (int)(55.0f * D_800D3EFC + 200.0f);
+    /* Darken the paused scene, fading to solid black as the controls diagram appears. */
+    alpha = (int)(55.0f * gDiagramSlide + 200.0f);
     if (alpha < 200) {
         alpha = 200;
     }
     if (alpha > 255) {
         alpha = 255;
     }
-    func_800093DC(-101, 0, 0);
-    func_800093DC(-102, 0, (short)alpha);
-    if (D_800D3EF0 != 0) {
-        if (D_800D3EEC == 3) {
+    overlaySetPosition(COVER_RED_GREEN, 0, 0);
+    overlaySetPosition(COVER_BLUE_ALPHA, 0, (short)alpha);
+    if (gPauseMenuActive != 0) {
+        if (gPauseCursor == PAUSE_SECRETS) {
+            /* Draw the four Game Secrets cards (bright when unlocked, dim when locked). */
             fy = 22.0f;
-            for (i = 0; i < 4; i++) {
+            for (i = 0; i < PAUSE_SECRET_COUNT; i++) {
                 float nextY = fy + 52.0f;   /* guess: a name of its own */
 
-                if (func_80035EC0(i + 1) != 0) {
+                if (secretIsUnlocked(i + SECRET_VIEW) != 0) {
                     x = 160.0f;
-                    func_8000D914(255, 255, 0, 255);
-                    func_8000D8F8((short)x, (short)fy);
-                    func_8000E054(gfx, D_800DDCFC[i]);
-                    func_80007750(32, (short)(fy - 4.0f), 288, (short)(nextY - 8.0f),
+                    textSetColor(255, 255, 0, 255);
+                    textSetPosition((short)x, (short)fy);
+                    textDraw(gfx, gPauseSecretLabels[i]);
+                    overlayAddBox(32, (short)(fy - 4.0f), 288, (short)(nextY - 8.0f),
                                   255, 255, 0, 255);
                 } else {
-                    func_80007750(32, (short)(fy - 4.0f), 288, (short)(nextY - 8.0f),
+                    overlayAddBox(32, (short)(fy - 4.0f), 288, (short)(nextY - 8.0f),
                                   128, 128, 0, 255);
                 }
                 fy += 52.0f;
             }
         } else {
-            func_80007750(64, 35, 256, 83, 80, 160, 80, 255);
-            func_8000D914(80, 160, 80, 255);
+            /* Draw player name, difficulty, elapsed time, and challenge points summary box. */
+            overlayAddBox(64, 35, 256, 83, 80, 160, 80, 255);
+            textSetColor(80, 160, 80, 255);
             xPos = 160;
             yPos = 36;
-            func_8000D8F8(xPos, yPos);
-            func_800BFFF0(buf, "%s %s", D_800D4ABC,
-                          D_8018D2C8.data.slots[D_8018D2C8.data.slot].name);
-            func_8000E054(gfx, buf);
-            diff = D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk1;
-            if (diff == 0) {
-                diff = 2;
+            textSetPosition(xPos, yPos);
+            formatText(buf, "%s %s", gTextPlayer, SLOT.name);
+            textDraw(gfx, buf);
+            diff = SLOT.difficulty;
+            if (diff == DIFFICULTY_NONE) {
+                diff = MEDIUM;
             }
-            func_8000D8F8(160, 48);
-            if (diff == 1) {
-                func_800BFFF0(buf, D_800D4A08);
-            } else if (diff == 2) {
-                func_800BFFF0(buf, D_800D4A50);
-            } else if (diff == 3) {
-                func_800BFFF0(buf, D_800D4A20);
-            } else if (diff == 4) {
-                func_800BFFF0(buf, D_800D4A38);
+            textSetPosition(160, 48);
+            if (diff == EASY) {
+                formatText(buf, gTextDifficultyEasy);
+            } else if (diff == MEDIUM) {
+                formatText(buf, gTextDifficultyMedium);
+            } else if (diff == HARD) {
+                formatText(buf, gTextDifficultyHard);
+            } else if (diff == JEDI) {
+                formatText(buf, gTextDifficultyJedi);
             }
-            func_8000E054(gfx, buf);
-            if (D_800E2230 > 0.0) {
-                hours = (int)D_800E2230 / 3600;
-                mins = ((int)D_800E2230 - hours * 3600) / 60;
-                secs = (int)D_800E2230 - mins * 60 - hours * 3600;
+            textDraw(gfx, buf);
+            if (gLevelTime > 0.0) {
+                hours = (int)gLevelTime / 3600;
+                mins = ((int)gLevelTime - hours * 3600) / 60;
+                secs = (int)gLevelTime - mins * 60 - hours * 3600;
                 mins %= 60;
                 secs %= 60;
-                func_8000D914(80, 160, 80, 255);
-                func_8000D8F8(160, 60);
-                func_800BFFF0(tmp, "%d:%d%d:%d%d", hours, mins / 10, mins % 10, secs / 10, secs % 10);
-                func_800BFFF0(buf, "%s  %s", D_800D4AF8, tmp);
-                func_8000E054(gfx, buf);
+                textSetColor(80, 160, 80, 255);
+                textSetPosition(160, 60);
+                formatText(scratchBuf, "%d:%d%d:%d%d", hours, mins / 10, mins % 10, secs / 10, secs % 10);
+                formatText(buf, "%s  %s", gTextTime, scratchBuf);
+                textDraw(gfx, buf);
             }
-            if (D_8018F372 > 0) {
-                func_8000D914(80, 160, 80, 255);
-                func_8000D8F8(160, 71);
-                func_800BFFF0(buf, "%s %d", D_800D49D0, D_8018F370);
-                func_8000E054(gfx, buf);
+            if (gChallengePointsTotal > 0) {
+                textSetColor(80, 160, 80, 255);
+                textSetPosition(160, 71);
+                formatText(buf, "%s %d", gTextChallengePoints, gChallengePoints);
+                textDraw(gfx, buf);
             }
         }
-        if (D_800D3F34 != 0) {
-            func_8000D914(80, 160, 160, 255);
-            func_8000D8F8(160, 48);
-            func_800BFFF0(buf, "~o~c%s", D_80001BB0);
-            func_8000E054(gfx, buf);
-            levelName = (char *)func_8001AC7C(D_8013E4E6);
+        /* The version display uses the same rows as the player name and difficulty. */
+        if (gShowVersionOverlay != 0) {
+            textSetColor(80, 160, 160, 255);
+            textSetPosition(160, 48);
+            formatText(buf, "~o~c%s", gBuildVersion);
+            textDraw(gfx, buf);
+            levelName = (char *)levelGetName(gLevel);
             if (levelName != 0 && levelName[0] != '\0') {
-                func_8000D914(80, 160, 160, 255);
-                func_8000D8F8(160, 36);
-                func_800BFFF0(buf, "~o~c%s", levelName);
-                func_8000E054(gfx, buf);
+                textSetColor(80, 160, 160, 255);
+                textSetPosition(160, 36);
+                formatText(buf, "~o~c%s", levelName);
+                textDraw(gfx, buf);
             }
         }
-        if (D_800D3EF4 != 0) {
-            for (i = 0; D_800D3F20[i][0] != '\0'; i++) {
-                if (i == D_800D3EEC) {
-                    func_8000D914((short)(int)(RANDOM_RANGE(0.5, 1.0) * 150.0),
-                                  (short)(int)(RANDOM_RANGE(0.5, 1.0) * 255.0),
-                                  (short)(int)(RANDOM_RANGE(0.5, 1.0) * 255.0),
-                                  255);
+        /* Show the quit prompt or the regular pause choices, highlighting the selection. */
+        if (gQuitAsked != 0) {
+            for (i = 0; gPauseQuitLabels[i][0] != '\0'; i++) {
+                if (i == gPauseCursor) {
+                    textSetColor((short)(int)(RANDOM_RANGE(0.5, 1.0) * 150.0),
+                                 (short)(int)(RANDOM_RANGE(0.5, 1.0) * 255.0),
+                                 (short)(int)(RANDOM_RANGE(0.5, 1.0) * 255.0),
+                                 255);
                 } else {
-                    func_8000D914(64, 128, 128, 255);
+                    textSetColor(64, 128, 128, 255);
                 }
-                func_8000D8F8(160, (short)(i * 240 * 0.075 + 96.0));
-                func_8000E054(gfx, D_800D3F20[i]);
+                textSetPosition(160, (short)(i * 240 * 0.075 + 96.0));
+                textDraw(gfx, gPauseQuitLabels[i]);
             }
-        } else if (D_800D3EEC != 3) {
-            for (i = 0; D_800D3F0C[i][0] != '\0'; i++) {
-                if (i == 3) {
-                    func_8000D914(200, 200, 0, 255);
-                } else if (i == D_800D3EEC) {
-                    func_8000D914((short)(int)(RANDOM_RANGE(0.5, 1.0) * 150.0),
-                                  (short)(int)(RANDOM_RANGE(0.5, 1.0) * 255.0),
-                                  (short)(int)(RANDOM_RANGE(0.5, 1.0) * 255.0),
-                                  255);
+        } else if (gPauseCursor != PAUSE_SECRETS) {
+            for (i = 0; gPauseLabels[i][0] != '\0'; i++) {
+                if (i == PAUSE_SECRETS) {
+                    textSetColor(200, 200, 0, 255);
+                } else if (i == gPauseCursor) {
+                    textSetColor((short)(int)(RANDOM_RANGE(0.5, 1.0) * 150.0),
+                                 (short)(int)(RANDOM_RANGE(0.5, 1.0) * 255.0),
+                                 (short)(int)(RANDOM_RANGE(0.5, 1.0) * 255.0),
+                                 255);
                 } else {
-                    func_8000D914(64, 128, 128, 255);
+                    textSetColor(64, 128, 128, 255);
                 }
                 x = 160.0f;
                 fy = i * 240 * 0.075 + 96.0;
-                func_8000D8F8((short)x, (short)fy);
-                if (i < 3 || func_80035EC0(0) != 0) {
-                    func_8000E054(gfx, D_800D3F0C[i]);
+                textSetPosition((short)x, (short)fy);
+                if (i < PAUSE_SECRETS || secretIsUnlocked(SECRET_LIST) != 0) {
+                    textDraw(gfx, gPauseLabels[i]);
                 }
             }
         }
-    } else if (D_800DE154 != 0) {
-        if (D_800DE150 == 6) {
-            D_800D3EFC += D_80190068 * 2.0f;
+    } else if (gPauseOptionsActive != 0) {
+        /* Fade in the diagram and move the Controls label and value when its row is highlighted. */
+        if (gOptionsCursor == OPTION_ROW_CONTROLS) {
+            gDiagramSlide += gFrameSeconds * 2.0f;
         } else {
-            D_800D3EFC -= D_80190068 * 2.0f;
+            gDiagramSlide -= gFrameSeconds * 2.0f;
         }
-        if (D_800D3EFC > 1.0) {
-            D_800D3EFC = 1.0f;
+        if (gDiagramSlide > 1.0) {
+            gDiagramSlide = 1.0f;
         }
-        if (D_800D3EFC < 0.0) {
-            D_800D3EFC = 0.0f;
+        if (gDiagramSlide < 0.0) {
+            gDiagramSlide = 0.0f;
         }
-        if (D_800D3EFC >= 1.0) {
-            kind = KIND_HUMN;
-            if (func_80026684(KIND_BIKE) > 0) {
+        if (gDiagramSlide >= 1.0) {
+            /* Identify the current vehicle, defaulting to the on-foot layout. */
+            kind = KIND_HUMAN;
+            if (actorCount(KIND_BIKE) > 0) {
                 kind = KIND_BIKE;
-            } else if (func_80026684(KIND_SPDR) > 0) {
-                kind = KIND_SPDR;
-            } else if (func_80026684(KIND_CHOR) > 0) {
-                kind = KIND_CHOR;
-            } else if (func_80026684(KIND_STFT) > 0) {
-                kind = KIND_STFT;
+            } else if (actorCount(KIND_SPEEDER) > 0) {
+                kind = KIND_SPEEDER;
+            } else if (actorCount(KIND_SHIP_TURRET) > 0) {
+                kind = KIND_SHIP_TURRET;
+            } else if (actorCount(KIND_SHIP) > 0) {
+                kind = KIND_SHIP;
             }
-            if (kind == KIND_BIKE && ((signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF) > 6) {
-                D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] =
-                    ((signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF0) | 5;
+            /* Wrap layouts that the vehicle cannot use. The turret offers fewer choices. */
+            if (kind == KIND_BIKE && CONTROLS_OPTION > CONTROL_STRAFE) {
+                SET_CONTROLS_OPTION(CONTROL_ALTERNATE_ALT);
             }
-            if (kind == KIND_SPDR && ((signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF) > 6) {
-                D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] =
-                    ((signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF0) | 5;
+            if (kind == KIND_SPEEDER && CONTROLS_OPTION > CONTROL_STRAFE) {
+                SET_CONTROLS_OPTION(CONTROL_ALTERNATE_ALT);
             }
-            if (kind == KIND_CHOR && ((signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF) > 6) {
-                D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] =
-                    ((signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF0) | 3;
+            if (kind == KIND_SHIP_TURRET && CONTROLS_OPTION > CONTROL_STRAFE) {
+                SET_CONTROLS_OPTION(CONTROL_TRADITIONAL_ALT);
             }
-            if (kind == KIND_STFT && ((signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF) > 6) {
-                D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] =
-                    ((signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF0) | 5;
+            if (kind == KIND_SHIP && CONTROLS_OPTION > CONTROL_STRAFE) {
+                SET_CONTROLS_OPTION(CONTROL_ALTERNATE_ALT);
             }
-            if (kind == KIND_BIKE && ((signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF) > 5) {
-                D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] =
-                    ((signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF0);
+            if (kind == KIND_BIKE && CONTROLS_OPTION > CONTROL_ALTERNATE_ALT) {
+                SLOT.options[OPTION_BYTE_CONTROLS] =
+                    ((signed char)SLOT.options[OPTION_BYTE_CONTROLS] & 0xF0);
             }
-            if (kind == KIND_SPDR && ((signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF) > 5) {
-                D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] =
-                    ((signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF0);
+            if (kind == KIND_SPEEDER && CONTROLS_OPTION > CONTROL_ALTERNATE_ALT) {
+                SLOT.options[OPTION_BYTE_CONTROLS] =
+                    ((signed char)SLOT.options[OPTION_BYTE_CONTROLS] & 0xF0);
             }
-            if (kind == KIND_CHOR && ((signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF) > 3) {
-                D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] =
-                    ((signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF0);
+            if (kind == KIND_SHIP_TURRET && CONTROLS_OPTION > CONTROL_TRADITIONAL_ALT) {
+                SLOT.options[OPTION_BYTE_CONTROLS] =
+                    ((signed char)SLOT.options[OPTION_BYTE_CONTROLS] & 0xF0);
             }
-            if (kind == KIND_STFT && ((signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF) > 5) {
-                D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] =
-                    ((signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF0);
+            if (kind == KIND_SHIP && CONTROLS_OPTION > CONTROL_ALTERNATE_ALT) {
+                SLOT.options[OPTION_BYTE_CONTROLS] =
+                    ((signed char)SLOT.options[OPTION_BYTE_CONTROLS] & 0xF0);
             }
         }
-        alpha = (int)(255.0f * D_800D3EFC);
+        /* Fade the controller in while the option dividers and inactive rows fade out. */
+        alpha = (int)(255.0f * gDiagramSlide);
         if (alpha > 0) {
-            func_800091FC(gfx, 79, 80, 32, 255, 255, 255, alpha);
+            overlayDrawSprite(gfx, ENTRY_CONTROLLER, 80, 32, 255, 255, 255, alpha);
         }
-        slide = D_800D3EFC;
+        slide = gDiagramSlide;
         alpha = 255 - alpha;
-        func_8000D8F8(64, 54);
-        func_8000D914(64, 64, 128, alpha);
-        func_8000E054(gfx, "#");
-        func_8000D8F8(256, 54);
-        func_8000D914(64, 64, 128, alpha);
-        func_8000E054(gfx, "~r#");
-        func_8000D8F8(160, 170);
-        func_8000D914(64, 64, 128, alpha);
-        func_8000E054(gfx, "~c######");
-        for (i = 0; D_800DE158[i][0] != '\0'; i++) {
-            if (i == D_800DE150) {
-                func_8000D914(128, 255, 255, 255);
-            } else if (i == 6) {
-                func_8000D914(64, 128, 128, 255);
+        textSetPosition(64, 54);
+        textSetColor(64, 64, 128, alpha);
+        textDraw(gfx, "#");
+        textSetPosition(256, 54);
+        textSetColor(64, 64, 128, alpha);
+        textDraw(gfx, "~r#");
+        textSetPosition(160, 170);
+        textSetColor(64, 64, 128, alpha);
+        textDraw(gfx, "~c######");
+        for (i = 0; gOptionRowLabels[i][0] != '\0'; i++) {
+            if (i == gOptionsCursor) {
+                textSetColor(128, 255, 255, 255);
+            } else if (i == OPTION_ROW_CONTROLS) {
+                textSetColor(64, 128, 128, 255);
             } else {
-                func_8000D914(64, 128, 128, alpha);
+                textSetColor(64, 128, 128, alpha);
             }
-            x = D_800DE264[i].x;
-            fy = D_800DE264[i].y;
-            if (i == 6) {
+            x = gOptionRowPositions[i].x;
+            fy = gOptionRowPositions[i].y;
+            if (i == OPTION_ROW_CONTROLS) {
                 x += 10.0f * slide;
                 fy += 50.0f * slide;
             }
-            func_8000D8F8((short)x, (short)fy);
-            if (alpha > 0 || i == D_800DE150) {
-                func_8000E054(gfx, D_800DE158[i]);
+            textSetPosition((short)x, (short)fy);
+            if (alpha > 0 || i == gOptionsCursor) {
+                textDraw(gfx, gOptionRowLabels[i]);
             }
-            if (i == D_800DE150) {
-                func_8000D914((short)(int)(RANDOM_RANGE(0.5, 1.0) * 150.0),
-                              (short)(int)(RANDOM_RANGE(0.5, 1.0) * 255.0),
-                              (short)(int)(RANDOM_RANGE(0.5, 1.0) * 255.0),
-                              255);
-            } else if (i == 6) {
-                func_8000D914(64, 128, 128, 255);
+            /* Move the Controls value toward its label and keep the selected value flashing. */
+            if (i == gOptionsCursor) {
+                textSetColor((short)(int)(RANDOM_RANGE(0.5, 1.0) * 150.0),
+                             (short)(int)(RANDOM_RANGE(0.5, 1.0) * 255.0),
+                             (short)(int)(RANDOM_RANGE(0.5, 1.0) * 255.0),
+                             255);
+            } else if (i == OPTION_ROW_CONTROLS) {
+                textSetColor(64, 128, 128, 255);
             } else {
-                func_8000D914(64, 128, 128, alpha);
+                textSetColor(64, 128, 128, alpha);
             }
-            x = D_800DE264[i].x;
-            fy = D_800DE264[i].y;
-            if (i == 6) {
+            x = gOptionRowPositions[i].x;
+            fy = gOptionRowPositions[i].y;
+            if (i == OPTION_ROW_CONTROLS) {
                 x -= 25.0f * slide;
                 fy += 50.0f * slide;
             }
-            func_8000D8F8((short)(x + 110.0f), (short)fy);
-            if (alpha > 0 || i == D_800DE150) {
-                if (i == 0) {
-                    func_8000E054(gfx, D_800DE18C[D_800DE1E4[i][1]]);
+            textSetPosition((short)(x + 110.0f), (short)fy);
+            if (alpha > 0 || i == gOptionsCursor) {
+                if (i == OPTION_ROW_RETURN) {
+                    textDraw(gfx, gOptionValueLabels[gOptionChoices[i][1]]);
                 } else {
-                    func_8000E054(gfx, D_800DE18C[D_800DE1E4[i][((signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[i / 2] >> ((i & 1) * 4)) & 0xF]]);
+                    textDraw(gfx, gOptionValueLabels[gOptionChoices[i][OPTION_VALUE(i)]]);
                 }
             }
         }
-        if (D_800D3EFC >= 1.0) {
+        if (gDiagramSlide >= 1.0) {
+            /* Store the selected layout for the current player or vehicle in the slot. */
             if (kind == KIND_BIKE) {
-                D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk18[3] =
-                    (signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF;
+                SLOT.controlLayouts[LAYOUT_OF_BIKE] = CONTROLS_OPTION;
             }
-            if (kind == KIND_SPDR) {
-                D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk18[0] =
-                    (signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF;
+            if (kind == KIND_SPEEDER) {
+                SLOT.controlLayouts[LAYOUT_OF_SPEEDER] = CONTROLS_OPTION;
             }
-            if (kind == KIND_CHOR) {
-                D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk18[2] =
-                    (signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF;
+            if (kind == KIND_SHIP_TURRET) {
+                SLOT.controlLayouts[LAYOUT_OF_TURRET] = CONTROLS_OPTION;
             }
-            if (kind == KIND_STFT) {
-                D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk18[4] =
-                    (signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF;
+            if (kind == KIND_SHIP) {
+                SLOT.controlLayouts[LAYOUT_OF_SHIP] = CONTROLS_OPTION;
             }
-            if (kind == KIND_HUMN) {
-                D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk18[1] =
-                    (signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF;
+            if (kind == KIND_HUMAN) {
+                SLOT.controlLayouts[LAYOUT_OF_HUMAN] = CONTROLS_OPTION;
             }
-            if ((((signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF) == 2) ||
-                (((signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF) == 3)) {
-                if (func_80035D98(1) == 0) {
-                    D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk18[1] = 2;
+            /* Give locked missions a traditional or standard layout based on the current choice. */
+            if ((CONTROLS_OPTION == CONTROL_TRADITIONAL) ||
+                (CONTROLS_OPTION == CONTROL_TRADITIONAL_ALT)) {
+                if (missionIsUnlocked(MISSION_ECHO_BASE) == 0) {
+                    SLOT.controlLayouts[LAYOUT_OF_HUMAN] = CONTROL_TRADITIONAL;
                 }
-                if (func_80035D98(2) == 0) {
-                    D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk18[2] = 2;
+                if (missionIsUnlocked(MISSION_ASTEROIDS) == 0) {
+                    SLOT.controlLayouts[LAYOUT_OF_TURRET] = CONTROL_TRADITIONAL;
                 }
-                if (func_80035D98(5) == 0) {
-                    D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk18[3] = 2;
+                if (missionIsUnlocked(MISSION_BIKE_RACE) == 0) {
+                    SLOT.controlLayouts[LAYOUT_OF_BIKE] = CONTROL_TRADITIONAL;
                 }
-                if (func_80035D98(9) == 0) {
-                    D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk18[4] = 2;
+                if (missionIsUnlocked(MISSION_SKYHOOK) == 0) {
+                    SLOT.controlLayouts[LAYOUT_OF_SHIP] = CONTROL_TRADITIONAL;
                 }
             } else {
-                if (func_80035D98(1) == 0) {
-                    D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk18[1] = 0;
+                if (missionIsUnlocked(MISSION_ECHO_BASE) == 0) {
+                    SLOT.controlLayouts[LAYOUT_OF_HUMAN] = CONTROL_STANDARD;
                 }
-                if (func_80035D98(2) == 0) {
-                    D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk18[2] = 0;
+                if (missionIsUnlocked(MISSION_ASTEROIDS) == 0) {
+                    SLOT.controlLayouts[LAYOUT_OF_TURRET] = CONTROL_STANDARD;
                 }
-                if (func_80035D98(5) == 0) {
-                    D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk18[3] = 0;
+                if (missionIsUnlocked(MISSION_BIKE_RACE) == 0) {
+                    SLOT.controlLayouts[LAYOUT_OF_BIKE] = CONTROL_STANDARD;
                 }
-                if (func_80035D98(9) == 0) {
-                    D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk18[4] = 0;
+                if (missionIsUnlocked(MISSION_SKYHOOK) == 0) {
+                    SLOT.controlLayouts[LAYOUT_OF_SHIP] = CONTROL_STANDARD;
                 }
             }
-            labels = D_800DDD0C;
-            if (kind == KIND_HUMN &&
-                D_800E7C88[(signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF].keys.look != 0) {
-                func_8000D8F8(160, 130);
-                func_8000D914(130, 115, 200, 255);
-                func_8000E054(gfx, labels[0]);
+            /* Show the applicable view or flight setting in the middle of the diagram. */
+            labels = gDiagramActionLabels;
+            if (kind == KIND_HUMAN &&
+                gControlLayouts[CONTROLS_OPTION].keys.viewLock != 0) {
+                textSetPosition(160, 130);
+                textSetColor(130, 115, 200, 255);
+                textDraw(gfx, labels[DIAGRAM_LABEL_VIEW_LOCK]);
             }
-            if (kind != KIND_HUMN && kind != KIND_BIKE) {
-                if (kind == KIND_STFT) {
-                    if (D_800E7C88[(signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF].keys.bankMode != 0) {
-                        func_8000D8F8(160, 130);
-                        func_8000D914(0, 128, 255, 255);
-                        func_8000E054(gfx, labels[2]);
-                    } else if (D_800E7C88[(signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF].keys.reversed != 0) {
-                        func_8000D8F8(160, 130);
-                        func_8000D914(255, 128, 0, 255);
-                        func_8000E054(gfx, labels[1]);
+            if (kind != KIND_HUMAN && kind != KIND_BIKE) {
+                if (kind == KIND_SHIP) {
+                    if (gControlLayouts[CONTROLS_OPTION].keys.advancedFlight != 0) {
+                        textSetPosition(160, 130);
+                        textSetColor(0, 128, 255, 255);
+                        textDraw(gfx, labels[DIAGRAM_LABEL_ADVANCED]);
+                    } else if (gControlLayouts[CONTROLS_OPTION].keys.invertedFlight != 0) {
+                        textSetPosition(160, 130);
+                        textSetColor(255, 128, 0, 255);
+                        textDraw(gfx, labels[DIAGRAM_LABEL_INVERTED]);
                     }
-                } else if (D_800E7C88[(signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF].keys.reversed != 0) {
-                    func_8000D8F8(160, 130);
-                    func_8000D914(255, 128, 0, 255);
-                    func_8000E054(gfx, labels[1]);
+                } else if (gControlLayouts[CONTROLS_OPTION].keys.invertedFlight != 0) {
+                    textSetPosition(160, 130);
+                    textSetColor(255, 128, 0, 255);
+                    textDraw(gfx, labels[DIAGRAM_LABEL_INVERTED]);
                 }
             }
-            for (i = 0; i < 12; i++) {
+            /* Find up to two common or vehicle-specific actions for each button. The stick has a fixed caption. */
+            for (i = 0; i < DIAGRAM_BUTTON_COUNT; i++) {
                 buf[0] = '\0';
                 count = 0;
-                bit = D_800DDDCC[i].bit;
+                bit = gDiagramButtonLabels[i].bit;
                 if (bit == FIXED_CAPTION) {
-                    func_800BFFF0(buf, D_800D4C1C);
+                    formatText(buf, gTextControlMove);
                 } else {
                     bit = 1 << bit;
-                    for (j = 3; j < CONTROL_WORDS && count < 2; j++) {
+                    for (j = DIAGRAM_LABEL_COMMON_FIRST; j < CONTROL_WORDS && count < 2; j++) {
                         match = 0;
-                        if (kind == KIND_HUMN && (j < 12 || (j >= 12 && j < 24))) {
+                        if (kind == KIND_HUMAN &&
+                            (j < DIAGRAM_LABEL_HUMAN_FIRST ||
+                             (j >= DIAGRAM_LABEL_HUMAN_FIRST && j < DIAGRAM_LABEL_SPEEDER_FIRST))) {
                             match = 1;
                         }
-                        if (kind == KIND_BIKE && (j < 12 || (j >= 31 && j < 36))) {
+                        if (kind == KIND_BIKE &&
+                            (j < DIAGRAM_LABEL_HUMAN_FIRST ||
+                             (j >= DIAGRAM_LABEL_BIKE_FIRST && j < DIAGRAM_LABEL_TURRET_FIRST))) {
                             match = 1;
                         }
-                        if (kind == KIND_SPDR && (j < 12 || (j >= 24 && j < 31))) {
+                        if (kind == KIND_SPEEDER &&
+                            (j < DIAGRAM_LABEL_HUMAN_FIRST ||
+                             (j >= DIAGRAM_LABEL_SPEEDER_FIRST && j < DIAGRAM_LABEL_BIKE_FIRST))) {
                             match = 1;
                         }
-                        if (kind == KIND_CHOR && (j < 12 || (j >= 36 && j < 39))) {
+                        if (kind == KIND_SHIP_TURRET &&
+                            (j < DIAGRAM_LABEL_HUMAN_FIRST ||
+                             (j >= DIAGRAM_LABEL_TURRET_FIRST && j < DIAGRAM_LABEL_FIGHTER_FIRST))) {
                             match = 1;
                         }
-                        if (kind == KIND_STFT && (j < 12 || (j >= 39 && j < 48))) {
+                        if (kind == KIND_SHIP &&
+                            (j < DIAGRAM_LABEL_HUMAN_FIRST ||
+                             (j >= DIAGRAM_LABEL_FIGHTER_FIRST && j < CONTROL_WORDS))) {
                             match = 1;
                         }
-                        if (match &&
-                            (D_800E7C88[(signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF].words[j] &
-                             bit)) {
+                        /* Put a second action on its own line. The ship places the slash on that line too. */
+                        if (match && (gControlLayouts[CONTROLS_OPTION].words[j] & bit)) {
                             if (count == 0) {
-                                func_800BFFF0(buf, labels[j]);
+                                formatText(buf, labels[j]);
                             } else {
-                                func_800BFFF0(tmp, buf);
-                                if (kind == KIND_STFT) {
-                                    func_800BFFF0(buf, "%s~n /%s", tmp, labels[j]);
+                                formatText(scratchBuf, buf);
+                                if (kind == KIND_SHIP) {
+                                    formatText(buf, "%s~n /%s", scratchBuf, labels[j]);
                                 } else {
-                                    func_800BFFF0(buf, "%s/~n %s", tmp, labels[j]);
+                                    formatText(buf, "%s/~n %s", scratchBuf, labels[j]);
                                 }
                             }
                             count++;
@@ -610,18 +636,19 @@ void func_80021420(Gfx **gfx)
                     }
                 }
                 if (buf[0] != '\0') {
-                    func_8000D8F8((short)((float)D_800DDDCC[i].x + 2.0f),
-                                  (short)((float)D_800DDDCC[i].y + -31.0f));
-                    func_8000D914(0, 200, 0, 255);
-                    buf[1] = D_800DDDCC[i].align;
-                    func_8000E054(gfx, buf);
+                    textSetPosition((short)((float)gDiagramButtonLabels[i].x + 2.0f),
+                                    (short)((float)gDiagramButtonLabels[i].y + -31.0f));
+                    textSetColor(0, 200, 0, 255);
+                    buf[1] = gDiagramButtonLabels[i].align;
+                    textDraw(gfx, buf);
                 }
             }
         }
     }
 }
 
-void func_80022E6C(Gfx **gfx)
+/* Draws the timed Level Complete bonus screen and save-update prompt. */
+void statusDrawBonusScreen(Gfx **gfx)
 {
     float elapsed;
     float threshold;
@@ -633,7 +660,7 @@ void func_80022E6C(Gfx **gfx)
     int alpha;
     short headerAlpha;
     char buf[256];
-    char tmp[256];
+    char timeText[256];
     int xPos;
     int yPos;
     int rawAlpha;
@@ -651,7 +678,8 @@ void func_80022E6C(Gfx **gfx)
     int savedLives;
     int savedPoints;
 
-    elapsed = 9.5 - D_800DDE38;
+    /* Fade in the heading and horizontal dividers over the first two seconds. */
+    elapsed = 9.5 - gBonusScreenTime;
     threshold = 0.0f;
     x = 160;
     if (elapsed > threshold) {
@@ -663,26 +691,27 @@ void func_80022E6C(Gfx **gfx)
         r = 128;
         g = 32;
         b = 32;
-        func_8000D914(r, g, b, headerAlpha);
-        func_800BFFF0(buf, "~c_______________________________________");
-        func_8000D8F8(x, 20);
-        func_8000E054(gfx, buf);
-        func_800BFFF0(buf, "~c_______________________________________");
-        func_8000D8F8(x, 60);
-        func_8000E054(gfx, buf);
-        func_8000D914(r, g, b, headerAlpha);
-        func_800BFFF0(buf, "~c__________________________________");
-        func_8000D8F8(x, 40);
-        func_8000E054(gfx, buf);
-        func_8000D914(255, 16, 64, headerAlpha);
-        func_8000D8F8(x, 30);
-        func_800BFFF0(buf, D_800D4224);
-        func_8000E054(gfx, buf);
-        func_8000D914(r, g, b, headerAlpha);
-        func_800BFFF0(buf, "~c_____________________________________");
-        func_8000D8F8(x, 135);
-        func_8000E054(gfx, buf);
+        textSetColor(r, g, b, headerAlpha);
+        formatText(buf, "~c_______________________________________");
+        textSetPosition(x, 20);
+        textDraw(gfx, buf);
+        formatText(buf, "~c_______________________________________");
+        textSetPosition(x, 60);
+        textDraw(gfx, buf);
+        textSetColor(r, g, b, headerAlpha);
+        formatText(buf, "~c__________________________________");
+        textSetPosition(x, 40);
+        textDraw(gfx, buf);
+        textSetColor(255, 16, 64, headerAlpha);
+        textSetPosition(x, 30);
+        formatText(buf, gTextLevelComplete);
+        textDraw(gfx, buf);
+        textSetColor(r, g, b, headerAlpha);
+        formatText(buf, "~c_____________________________________");
+        textSetPosition(x, 135);
+        textDraw(gfx, buf);
     }
+    /* Reveal the player name first, then the elapsed level time if available. */
     threshold = 1.0;
     if (elapsed > threshold) {
         alpha = (int)(((double)(elapsed - threshold) * 2.0) * 255.0);
@@ -691,14 +720,13 @@ void func_80022E6C(Gfx **gfx)
         } else if (alpha < 128) {
             PLAY_BONUS_SFX(alpha);
         }
-        func_8000D914(255, 64, 64, (short)alpha);
-        func_8000D8F8(160, 50);
-        func_800BFFF0(buf, "%s %s", D_800D4264,
-                      D_8018D2C8.data.slots[D_8018D2C8.data.slot].name);
-        func_8000E054(gfx, buf);
+        textSetColor(255, 64, 64, (short)alpha);
+        textSetPosition(160, 50);
+        formatText(buf, "%s %s", gTextMenuPlayer, SLOT.name);
+        textDraw(gfx, buf);
     }
     y = 55;
-    if (D_800E2230 > 0.0) {
+    if (gLevelTime > 0.0) {
         threshold += 1.0;
         y += 20;
         if (elapsed > threshold) {
@@ -708,21 +736,22 @@ void func_80022E6C(Gfx **gfx)
             } else if (alpha < 128) {
                 PLAY_BONUS_SFX(alpha);
             }
-            hours = (int)D_800E2230 / 3600;
-            mins = ((int)D_800E2230 - hours * 3600) / 60;
-            secs = (int)D_800E2230 - mins * 60 - hours * 3600;
+            hours = (int)gLevelTime / 3600;
+            mins = ((int)gLevelTime - hours * 3600) / 60;
+            secs = (int)gLevelTime - mins * 60 - hours * 3600;
             mins %= 60;
             secs %= 60;
-            func_8000D914(100, 100, 255, (short)alpha);
-            func_8000D8F8(160, (short)y);
+            textSetColor(100, 100, 255, (short)alpha);
+            textSetPosition(160, (short)y);
             minsTens = mins / 10;
             minsOnes = mins % 10;
-            func_800BFFF0(tmp, "%d:%d%d:%d%d", hours, minsTens, minsOnes, secs / 10, secs % 10);
-            func_800BFFF0(buf, "%s  %s", D_800D4AF8, tmp);
-            func_8000E054(gfx, buf);
+            formatText(timeText, "%d:%d%d:%d%d", hours, minsTens, minsOnes, secs / 10, secs % 10);
+            formatText(buf, "%s  %s", gTextTime, timeText);
+            textDraw(gfx, buf);
         }
     }
-    if (D_8018F372 > 0) {
+    /* Only levels with challenge points show the tally and the bonus lives row. */
+    if (gChallengePointsTotal > 0) {
         y += 15;
         threshold += 1.0;
         if (elapsed > threshold) {
@@ -732,10 +761,10 @@ void func_80022E6C(Gfx **gfx)
             } else if (alpha < 128) {
                 PLAY_BONUS_SFX(alpha);
             }
-            func_8000D914(165, 165, 190, (short)alpha);
-            func_8000D8F8(160, (short)y);
-            func_800BFFF0(buf, "%s %d %s %d", D_800D49D0, D_8018F370, D_800D4060, D_8018F372);
-            func_8000E054(gfx, buf);
+            textSetColor(165, 165, 190, (short)alpha);
+            textSetPosition(160, (short)y);
+            formatText(buf, "%s %d %s %d", gTextChallengePoints, gChallengePoints, gTextOf, gChallengePointsTotal);
+            textDraw(gfx, buf);
         }
         threshold += 1.0f;
         y += 15;
@@ -746,20 +775,21 @@ void func_80022E6C(Gfx **gfx)
             } else if (alpha < 128) {
                 PLAY_BONUS_SFX(alpha);
             }
-            if (D_800DDE44 > 0) {
-                func_8000D914(0, (short)(int)(RANDOM() * 122.0f + 128.0f), 0, (short)alpha);
+            if (gBonusLives > 0) {
+                textSetColor(0, (short)(int)(RANDOM() * 122.0f + 128.0f), 0, (short)alpha);
             } else {
-                func_8000D914(0, 180, 0, (short)alpha);
+                textSetColor(0, 180, 0, (short)alpha);
             }
-            func_8000D8F8(160, (short)y);
-            if (D_800DDE44 == 1) {
-                func_800BFFF0(buf, "%s %ld %s", D_800D49B4, D_800DDE44, D_800D406C);
+            textSetPosition(160, (short)y);
+            if (gBonusLives == 1) {
+                formatText(buf, "%s %ld %s", gTextChallengePointBonus, gBonusLives, gTextLife);
             } else {
-                func_800BFFF0(buf, "%s %ld %s", D_800D49B4, D_800DDE44, D_800D4074);
+                formatText(buf, "%s %ld %s", gTextChallengePointBonus, gBonusLives, gTextLives);
             }
-            func_8000E054(gfx, buf);
+            textDraw(gfx, buf);
         }
     }
+    /* Preview the bonus and difficulty minimum until the actual lives count has been updated. */
     threshold += 1.0f;
     y += 15;
     if (elapsed > threshold) {
@@ -769,137 +799,138 @@ void func_80022E6C(Gfx **gfx)
         } else if (alpha < 128) {
             PLAY_BONUS_SFX(alpha);
         }
-        func_8000D914(0, 200, 0, (short)alpha);
-        func_8000D8F8(160, (short)y);
-        if (D_800DDE38 <= 1.5) {
-            lives = D_800E2330;
+        textSetColor(0, 200, 0, (short)alpha);
+        textSetPosition(160, (short)y);
+        if (gBonusScreenTime <= 1.5) {
+            lives = gLives;
         } else {
-            lives = D_800E2330 + D_800DDE44;
-            if (D_80113100.difficulty == 1) {
+            lives = gLives + gBonusLives;
+            if (gLevelState.difficulty == EASY) {
                 minLives = 4;
             }
-            if (D_80113100.difficulty == 2) {
+            if (gLevelState.difficulty == MEDIUM) {
                 minLives = 3;
             }
-            if (D_80113100.difficulty == 3) {
+            if (gLevelState.difficulty == HARD) {
                 minLives = 2;
             }
             if (lives < minLives) {
                 lives = minLives;
-                func_8000D8F8(160, (short)(y - 4));
-                func_8000E054(gfx, D_800D4A7C);
-                func_8000D8F8(160, (short)(y + 8));
+                textSetPosition(160, (short)(y - 4));
+                textDraw(gfx, gTextIncreasingLives);
+                textSetPosition(160, (short)(y + 8));
             }
             if (lives > 99) {
                 lives = 99;
             }
         }
-        func_800BFFF0(buf, "%s %d", D_800D4B04, lives + 1);
-        func_8000E054(gfx, buf);
+        formatText(buf, "%s %d", gTextTotalLives, lives + 1);
+        textDraw(gfx, buf);
     }
+    /* Shorten the wait once the prompt has faded in. The level logic holds the timer for input. */
     threshold += 1.5;
     if (elapsed > threshold) {
         rawAlpha = (int)(((double)(elapsed - threshold) * 2.0) * 255.0);
         alpha = rawAlpha;
-        if (rawAlpha > 255 && D_800DDE38 > 3.0) {
-            D_800DDE38 = 2.6f;
+        if (rawAlpha > 255 && gBonusScreenTime > 3.0) {
+            gBonusScreenTime = 2.6f;
         }
-        if (D_800DDE38 > 2.4) {
-            if (func_8003699C() != 0) {
-                savedTime =
-                    D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk5A[func_80036220(D_8013E4E6)];
-                savedPoints =
-                    D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk6E[func_80036220(D_8013E4E6)];
-                savedLives =
-                    D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk1D[func_80036220(D_8013E4E6) + 1];
+        if (gBonusScreenTime > 2.4) {
+            /* Show previously saved mission results and YES/NO update prompt if already cleared. */
+            if (missionWasFinished() != 0) {
+                savedTime = SLOT.times[missionSelectByLevel(gLevel)];
+                savedPoints = SLOT.challengePoints[missionSelectByLevel(gLevel)];
+                savedLives = SLOT.lives[missionSelectByLevel(gLevel) + 1];
                 if (rawAlpha > 255) {
                     alpha = 255;
                 } else if (rawAlpha < 128) {
                     PLAY_BONUS_SFX(rawAlpha);
                 }
                 y = 145;
-                func_8000D914(255, 64, 64, (short)alpha);
-                func_8000D8F8(160, (short)y);
-                func_800BFFF0(buf, D_800D4294);
-                func_8000E054(gfx, buf);
+                textSetColor(255, 64, 64, (short)alpha);
+                textSetPosition(160, (short)y);
+                formatText(buf, gTextSavedData);
+                textDraw(gfx, buf);
+                /* Show the saved time and points for this mission, and the lives carried into the next one. */
                 y += 18;
-                if (savedTime > 64800) {
-                    func_800BFFF0(buf, D_800D4984);
+                if (savedTime > MAX_LEVEL_SECONDS) {
+                    formatText(buf, gTextTimeAllDay);
                 } else {
                     hours = savedTime / 3600;
                     mins = (savedTime - hours * 3600) / 60;
                     secs = savedTime - mins * 60 - hours * 3600;
                     mins %= 60;
                     secs %= 60;
-                    func_800BFFF0(tmp, "%d:%d%d:%d%d", hours, mins / 10, mins % 10, secs / 10, secs % 10);
-                    func_800BFFF0(buf, "%s  %s", D_800D4AF8, tmp);
+                    formatText(timeText, "%d:%d%d:%d%d", hours, mins / 10, mins % 10, secs / 10, secs % 10);
+                    formatText(buf, "%s  %s", gTextTime, timeText);
                 }
-                func_8000D914(100, 100, 255, (short)alpha);
-                func_8000D8F8(160, (short)y);
-                func_8000E054(gfx, buf);
+                textSetColor(100, 100, 255, (short)alpha);
+                textSetPosition(160, (short)y);
+                textDraw(gfx, buf);
                 y += 15;
-                func_8000D914(165, 165, 190, (short)alpha);
-                func_8000D8F8(160, (short)y);
-                func_800BFFF0(buf, "%s %d %s %d", D_800D49D0, savedPoints, D_800D4060, D_8018F372);
-                func_8000E054(gfx, buf);
+                textSetColor(165, 165, 190, (short)alpha);
+                textSetPosition(160, (short)y);
+                formatText(buf, "%s %d %s %d", gTextChallengePoints, savedPoints, gTextOf, gChallengePointsTotal);
+                textDraw(gfx, buf);
                 y += 15;
-                func_8000D8F8(160, (short)y);
-                func_8000D914(0, 200, 0, (short)alpha);
-                func_800BFFF0(buf, "%s %d", D_800D4B04, savedLives + 1);
-                func_8000E054(gfx, buf);
+                textSetPosition(160, (short)y);
+                textSetColor(0, 200, 0, (short)alpha);
+                formatText(buf, "%s %d", gTextTotalLives, savedLives + 1);
+                textDraw(gfx, buf);
+                /* Flash the selected answer to the save replacement question. */
                 y += 15;
-                func_8000D914(255, 64, 64, (short)alpha);
-                func_8000D8F8(160, (short)y);
-                func_800BFFF0(buf, D_800D42C4);
-                func_8000E054(gfx, buf);
-                if (D_8018D170 != 0) {
-                    func_8000D914((short)(int)(RANDOM() * 127.0f + 128.0f),
-                                  (short)(int)(RANDOM() * 127.0f + 128.0f),
-                                  (short)(int)(RANDOM() * 127.0f + 128.0f),
-                                  (short)alpha);
+                textSetColor(255, 64, 64, (short)alpha);
+                textSetPosition(160, (short)y);
+                formatText(buf, gTextUpdateData);
+                textDraw(gfx, buf);
+                if (gReplaceSave != 0) {
+                    textSetColor((short)(int)(RANDOM() * 127.0f + 128.0f),
+                                 (short)(int)(RANDOM() * 127.0f + 128.0f),
+                                 (short)(int)(RANDOM() * 127.0f + 128.0f),
+                                 (short)alpha);
                 } else {
-                    func_8000D914(128, 64, 64, (short)alpha);
+                    textSetColor(128, 64, 64, (short)alpha);
                 }
-                func_8000D8F8(193, (short)y);
-                func_8000E054(gfx, D_800D4358);
-                if (D_8018D170 == 0) {
-                    func_8000D914((short)(int)(RANDOM() * 127.0f + 128.0f),
-                                  (short)(int)(RANDOM() * 127.0f + 128.0f),
-                                  (short)(int)(RANDOM() * 127.0f + 128.0f),
-                                  (short)alpha);
+                textSetPosition(193, (short)y);
+                textDraw(gfx, gTextYes);
+                if (gReplaceSave == 0) {
+                    textSetColor((short)(int)(RANDOM() * 127.0f + 128.0f),
+                                 (short)(int)(RANDOM() * 127.0f + 128.0f),
+                                 (short)(int)(RANDOM() * 127.0f + 128.0f),
+                                 (short)alpha);
                 } else {
-                    func_8000D914(128, 64, 64, (short)alpha);
+                    textSetColor(128, 64, 64, (short)alpha);
                 }
-                func_8000D8F8(220, (short)y);
-                func_8000E054(gfx, D_800D4250);
+                textSetPosition(220, (short)y);
+                textDraw(gfx, gTextNo);
             } else {
                 if (rawAlpha > 255) {
                     alpha = 255;
                 } else if (rawAlpha < 128) {
                     PLAY_BONUS_SFX(rawAlpha);
                 }
-                func_8000D914(255, 64, 64, (short)alpha);
-                func_8000D8F8(160, 175);
-                func_800BFFF0(buf, D_800D4270);
-                func_8000E054(gfx, buf);
+                textSetColor(255, 64, 64, (short)alpha);
+                textSetPosition(160, 175);
+                formatText(buf, gTextPressStartToUpdate);
+                textDraw(gfx, buf);
             }
         }
     }
 }
 
-/* guess: the letters and digits use the same keyboard drawing macros. */
+/* Letters and digits share the same cursor attraction and highlight tests. */
 #define PULL_TO_KEY(keyX, keyY)                                                 \
     {                                                                           \
-        if ((keyX) < D_8018D4D8.x) {                                            \
+        if ((keyX) < gKeyboardCursor.x) {                                       \
             pullX = -30.0f;                                                     \
         }                                                                       \
-        if ((keyX) > D_8018D4D8.x + 1.0f) {                                     \
+        if ((keyX) > gKeyboardCursor.x + 1.0f) {                                \
             pullX = 30.0f;                                                      \
         }                                                                       \
-        if ((keyY) < D_8018D4D8.y) {                                            \
+        if ((keyY) < gKeyboardCursor.y) {                                       \
             pullY = -30.0f;                                                     \
         }                                                                       \
-        if ((keyY) > D_8018D4D8.y + 1.0f) {                                     \
+        if ((keyY) > gKeyboardCursor.y + 1.0f) {                                \
             pullY = 30.0f;                                                      \
         }                                                                       \
     }
@@ -908,33 +939,33 @@ void func_80022E6C(Gfx **gfx)
     do {                                                                        \
         g = (int)(RANDOM() * 255.0f);                                           \
         b = (int)(RANDOM() * 255.0f);                                           \
-        D_8018D4E4 = (key);                                                     \
+        gKeyboardHoveredKey = (key);                                            \
     } while (0)
 
 #define DRAW_TEXT_KEY(upper, first, other)                                      \
     do {                                                                        \
         if (upper) {                                                            \
-            func_800BFFF0(buf, "~c%c", (first) + i);                            \
+            formatText(buf, "~c%c", (first) + i);                               \
         } else {                                                                \
-            func_800BFFF0(buf, "~c%c", (other) + i);                            \
+            formatText(buf, "~c%c", (other) + i);                               \
         }                                                                       \
         g = 127;                                                                \
         b = 120;                                                                \
-        dx = x - D_8018D4D8.x;                                                  \
+        dx = x - gKeyboardCursor.x;                                             \
         baseY = (short)y;                                                       \
         label.x = x;                                                            \
         label.y = baseY;                                                        \
         if (dx < 9.0f && -dx < 9.0f &&                                          \
-            (dy = (y - 4) - D_8018D4D8.y) < 9.0f && -dy < 9.0f) {               \
+            (dy = (y - 4) - gKeyboardCursor.y) < 9.0f && -dy < 9.0f) {          \
             PULL_TO_KEY(x, y - 3);                                              \
         }                                                                       \
         if (dx < 6.0f && -dx < 6.0f &&                                          \
-            (dy = (y - 4) - D_8018D4D8.y) < 6.0f && -dy < 6.0f) {               \
+            (dy = (y - 4) - gKeyboardCursor.y) < 6.0f && -dy < 6.0f) {          \
             HIGHLIGHT_KEY(buf[2]);                                              \
         }                                                                       \
-        func_8000D8F8(label.x, label.y);                                        \
-        func_8000D914(36, (short)g, (short)b, 255);                             \
-        func_8000E054(&dl, buf);                                                \
+        textSetPosition(label.x, label.y);                                      \
+        textSetColor(36, (short)g, (short)b, 255);                              \
+        textDraw(&dl, buf);                                                     \
     } while (0)
 
 #define NEXT_KEY_ROW()                                                          \
@@ -943,22 +974,23 @@ void func_80022E6C(Gfx **gfx)
         lineY = y;                                                              \
     } while (0)
 
-#define OVER_KEY(keyX, halfWidth, halfHeight)                                           \
-    (((keyX) - D_8018D4D8.x) < (halfWidth) && -((keyX) - D_8018D4D8.x) < (halfWidth) && \
-     ((y - 4) - D_8018D4D8.y) < (halfHeight) && -((y - 4) - D_8018D4D8.y) < (halfHeight))
+#define OVER_KEY(keyX, halfWidth, halfHeight)                                                       \
+    (((keyX) - gKeyboardCursor.x) < (halfWidth) && -((keyX) - gKeyboardCursor.x) < (halfWidth) &&   \
+     ((y - 4) - gKeyboardCursor.y) < (halfHeight) && -((y - 4) - gKeyboardCursor.y) < (halfHeight))
 
-void func_80024208(Gfx **gfx, int cycles, int count, int zero, int elapsed)
+/* Updates frame rate and draws debug, keyboard, bonus, stage-complete, pause, cheat, and box overlays. */
+void statusDrawOverlays(Gfx **gfx, int statusCycles, int starCycles, int rdpCycles, int frameCycles)
 {
-    static int D_800DDDFC = 0;      /* frames drawn */
-    static float D_800DDE00 = 0;    /* guess: older frame rates, only written */
-    static float D_800DDE04 = 0;
-    static float D_800DDE08 = 0;
-    static float D_800DDE0C = 0;    /* frames per second */
+    static int gStatusFrameCount = 0;       /* frames drawn */
+    static float gStatusFrameRateCopy1 = 0; /* all three copies take the same new value */
+    static float gStatusFrameRateCopy2 = 0;
+    static float gStatusFrameRateCopy3 = 0;
+    static float gStatusFrameRate = 0;      /* frames per second plus 0.5 */
     Gfx *dl;
     int hz;
     short mode;
     int rounded;
-    int hours;
+    int frameGroups;
     int i;
     int r;
     int g;
@@ -966,10 +998,10 @@ void func_80024208(Gfx **gfx, int cycles, int count, int zero, int elapsed)
     int a;
     int x;
     int y;
-    int lineY;                      /* baseline of the current keyboard row */
+    int lineY;                              /* baseline of the current keyboard row */
     int col;
     int row;
-    int d;
+    int cursorOffset;
     float pullX;
     float pullY;
     float sinVal;
@@ -980,13 +1012,13 @@ void func_80024208(Gfx **gfx, int cycles, int count, int zero, int elapsed)
     float dx;
     float dy;
     int columnX;
-    int baseY;                      /* guess: the label baseline before cursor attraction */
-    Point label;                    /* position in glyph coordinates */
+    int baseY;                              /* label baseline in glyph coordinates */
+    Point label;                            /* position in glyph coordinates */
     int sector;
-    Point upperLeft;                /* corners of the four cursor dots */
+    Point upperLeft;                        /* opposite corners for each group of four dots */
     Point lowerRight;
 
-    /* guess: display times in microseconds followed by the rate in Hz. */
+    /* guess: one structure for the displayed microsecond counts and frame rate in Hz. */
     struct {
         unsigned long long dlTime;
         unsigned long long rspTime;
@@ -996,98 +1028,103 @@ void func_80024208(Gfx **gfx, int cycles, int count, int zero, int elapsed)
     } timing;
 
     dl = *gfx;
-    func_8000D940(3);
-    if ((int)CYCLES_TO_USEC_SIGNED(elapsed) > 0) {
-        D_800DDE0C = 1000000.0f / CYCLES_TO_USEC_SIGNED(elapsed) + 0.5;
-        D_800DDE08 = D_800DDE0C;
-        D_800DDE04 = D_800DDE0C;
-        D_800DDE00 = D_800DDE0C;
+    textSetMode(3);
+    /* Keep an even rate for the position display. The timing display computes its own rate. */
+    if ((int)CYCLES_TO_USEC_SIGNED(frameCycles) > 0) {
+        gStatusFrameRate = 1000000.0f / CYCLES_TO_USEC_SIGNED(frameCycles) + 0.5;
+        gStatusFrameRateCopy3 = gStatusFrameRate;
+        gStatusFrameRateCopy2 = gStatusFrameRate;
+        gStatusFrameRateCopy1 = gStatusFrameRate;
     }
-    rounded = (int)(D_800DDE0C + 0.5) + 1;
+    rounded = (int)(gStatusFrameRate + 0.5) + 1;
     hz = rounded & ~1;
-    D_800DDCF4 = hz;
-    switch (D_800DDCF0) {
-    case 1:
-        func_8000D914(55, 255, 155, 255);
-        func_8000D8F8(180, 200);
-        hours = D_800DDDFC / 3600;
-        func_800BFFF0(buf, "time %02d:%02d:%02d", hours, (D_800DDDFC / 60) % 60, D_800DDDFC % 60);
-        func_8000E054(&dl, buf);
-        func_8000D914(255, 255, 255, 255);
-        func_8000D8F8(150, 40);
-        timing.dlTime = CYCLES_TO_USEC_SIGNED(cycles);
-        func_800BFFF0(buf, " dl time %d usec", (int)timing.dlTime);
-        func_8000E054(&dl, buf);
-        func_8000D8F8(150, 60);
-        timing.rspTime = CYCLES_TO_USEC_SIGNED(count);
-        func_800BFFF0(buf, "rsp time %d usec", (int)timing.rspTime);
-        func_8000E054(&dl, buf);
-        func_8000D8F8(150, 80);
-        timing.rdpTime = CYCLES_TO_USEC_SIGNED(zero);
-        func_800BFFF0(buf, "rdp time %d usec", (int)timing.rdpTime);
-        func_8000E054(&dl, buf);
-        func_8000D8F8(150, 100);
-        timing.frameTime = CYCLES_TO_USEC_SIGNED(elapsed);
-        func_800BFFF0(buf, "frm time %d usec", (int)timing.frameTime);
-        func_8000E054(&dl, buf);
-        if ((int)CYCLES_TO_USEC_SIGNED(elapsed) > 0) {
-            func_8000D8F8(150, 120);
-            timing.rate = 1000000.0f / (int)CYCLES_TO_USEC_SIGNED(elapsed);
-            func_800BFFF0(buf, "frm rate %.0f Hz", timing.rate);
-            func_8000E054(&dl, buf);
+    gFrameRate = hz;
+    /* Draw debug timing or position overlay when enabled. */
+    switch (gDebugDisplayMode) {
+    case DEBUG_DISPLAY_TIMES:
+        textSetColor(55, 255, 155, 255);
+        textSetPosition(180, 200);
+        /* The clock groups frames in sixties. The first three timings are status draw time, star draw time and zero. */
+        frameGroups = gStatusFrameCount / 3600;
+        formatText(buf, "time %02d:%02d:%02d", frameGroups, (gStatusFrameCount / 60) % 60, gStatusFrameCount % 60);
+        textDraw(&dl, buf);
+        textSetColor(255, 255, 255, 255);
+        textSetPosition(150, 40);
+        timing.dlTime = CYCLES_TO_USEC_SIGNED(statusCycles);
+        formatText(buf, " dl time %d usec", (int)timing.dlTime);
+        textDraw(&dl, buf);
+        textSetPosition(150, 60);
+        timing.rspTime = CYCLES_TO_USEC_SIGNED(starCycles);
+        formatText(buf, "rsp time %d usec", (int)timing.rspTime);
+        textDraw(&dl, buf);
+        textSetPosition(150, 80);
+        timing.rdpTime = CYCLES_TO_USEC_SIGNED(rdpCycles);
+        formatText(buf, "rdp time %d usec", (int)timing.rdpTime);
+        textDraw(&dl, buf);
+        textSetPosition(150, 100);
+        timing.frameTime = CYCLES_TO_USEC_SIGNED(frameCycles);
+        formatText(buf, "frm time %d usec", (int)timing.frameTime);
+        textDraw(&dl, buf);
+        if ((int)CYCLES_TO_USEC_SIGNED(frameCycles) > 0) {
+            textSetPosition(150, 120);
+            timing.rate = 1000000.0f / (int)CYCLES_TO_USEC_SIGNED(frameCycles);
+            formatText(buf, "frm rate %.0f Hz", timing.rate);
+            textDraw(&dl, buf);
         }
         break;
-    case 2:
+    case DEBUG_DISPLAY_PLACE:
         {
             float fc = 128.0f;
             short c = (short)fc;
-            func_8000D914(c, 0, c, 255);
-            func_8000D8F8(24, 60);
-            func_800BFFF0(buf, "%dx%d %d Hz %c", D_800D5BD4[D_800D5BD0].width, D_800D5BD4[D_800D5BD0].height, hz,
-                          D_8018D0A4 != 0 ? 'G' : 'L');
-            func_8000E054(&dl, buf);
-            func_8000D914(c, 0, c, 255);
-            func_8000D8F8(24, 72);
-            func_800BFFF0(buf, "pos %.0f,%.0f,%.0f", D_80113100.camera.position[0], D_80113100.camera.position[1],
-                          D_80113100.camera.position[2]);
-            func_8000E054(&dl, buf);
-            if (D_800D1384->area != 0 && *D_800D1384->area != 0) {
-                func_8000D914(c, 0, c, 255);
-                func_8000D8F8(24, 84);
-                sector = (*D_800D1384->area)->id;
-                func_800BFFF0(buf, "sector %d", sector);
-                func_8000E054(&dl, buf);
+            textSetColor(c, 0, c, 255);
+            textSetPosition(24, 60);
+            formatText(buf, "%dx%d %d Hz %c", gScreenModes[gScreenMode].width, gScreenModes[gScreenMode].height, hz,
+                       gGraphicsBusy != 0 ? 'G' : 'L');
+            textDraw(&dl, buf);
+            textSetColor(c, 0, c, 255);
+            textSetPosition(24, 72);
+            formatText(buf, "pos %.0f,%.0f,%.0f", gLevelState.camera.position[0], gLevelState.camera.position[1],
+                       gLevelState.camera.position[2]);
+            textDraw(&dl, buf);
+            if (gCamera->area != 0 && *gCamera->area != 0) {
+                textSetColor(c, 0, c, 255);
+                textSetPosition(24, 84);
+                sector = (*gCamera->area)->id;
+                formatText(buf, "sector %d", sector);
+                textDraw(&dl, buf);
             }
         }
         break;
     }
-    if (D_800D5BAC != 0) {
-        sinCosDegrees((float)(D_80190078 * 180.0), &sinVal, &cosVal);
+    /* Pulse the controller warning when disconnected; flag slow frames if debug and version displays are on. */
+    if (gNoController != 0) {
+        sinCosDegrees((float)(gPreviousTime * 180.0), &sinVal, &cosVal);
         sinVal = (sinVal + 1.0) * 0.5;
         cosVal = (cosVal + 1.0) * 0.5;
         r = (int)(255.0f * sinVal);
         g = (int)(255.0f * cosVal);
-        sinCosDegrees((float)(D_80190078 * 177.0), &sinVal, &cosVal);
+        sinCosDegrees((float)(gPreviousTime * 177.0), &sinVal, &cosVal);
         sinVal = (sinVal + 1.0) * 0.5;
         b = (int)(255.0f * sinVal);
         a = (int)(255.0f * cosVal);
         if (a < 0) {
             a = 0;
         }
-        func_8000D914((short)r, (short)g, (short)b, (short)a);
-        func_8000D8F8(160, 180);
-        func_8000E054(&dl, D_800D4CA0);
+        textSetColor((short)r, (short)g, (short)b, (short)a);
+        textSetPosition(160, 180);
+        textDraw(&dl, gTextNoController);
     }
-    mode = D_800DDCF0;
-    if (mode != 0 && func_800265E4() == 0 && D_800D3F34 != 0 && hz < 13) {
-        func_8000D914(255, 0, 0, 255);
-        func_8000D8F8(160, 24);
-        func_800BFFF0(buf, "~cturtle %d %c", hz, D_8018D0A4 != 0 ? 'G' : 'L');
-        func_8000E054(&dl, buf);
+    mode = gDebugDisplayMode;
+    if (mode != DEBUG_DISPLAY_OFF && gameIsPaused() == PAUSE_OFF && gShowVersionOverlay != 0 && hz < 13) {
+        textSetColor(255, 0, 0, 255);
+        textSetPosition(160, 24);
+        formatText(buf, "~cturtle %d %c", hz, gGraphicsBusy != 0 ? 'G' : 'L');
+        textDraw(&dl, buf);
     }
-    if (D_800DE294 != 0) {
-        D_8018D4E4 = '\0';
-        func_80007750(64, 124, 256, 204, 64, 64, 128, 255);
+    /* Lay out the letters in three rows. Only the full keyboard includes a row of digits. */
+    if (gEnteringName != 0) {
+        gKeyboardHoveredKey = '\0';
+        overlayAddBox(64, 124, 256, 204, 64, 64, 128, 255);
         pullY = 0.0f;
         pullX = 0.0f;
         for (i = 0; i < 26; i++) {
@@ -1095,20 +1132,21 @@ void func_80024208(Gfx **gfx, int cycles, int count, int zero, int elapsed)
             columnX = col * 15;
             x = columnX + 98;
             row = i / 9;
-            y = D_8018D4D0.y + row * 15;
+            y = gKeyboardOrigin.y + row * 15;
             lineY = y;
             if (row == 2) {
                 x += 7;
             }
-            DRAW_TEXT_KEY(D_8018D4C8 != 0 || D_8018D4CC != 0, 'A', 'a');
+            DRAW_TEXT_KEY(gKeyboardLettersOnly != 0 || gKeyboardUppercase != 0, 'A', 'a');
         }
-        if (D_8018D4C8 == 0) {
+        if (gKeyboardLettersOnly == 0) {
             NEXT_KEY_ROW();
             for (i = 0, x = 102; i < 10; i++) {
-                DRAW_TEXT_KEY(D_8018D4CC != 0, '0', '0');
+                DRAW_TEXT_KEY(gKeyboardUppercase != 0, '0', '0');
                 x += 13;
             }
         }
+        /* Build the two editing arrows from punctuation and give each its own hit area. */
         NEXT_KEY_ROW();
         baseY = y;
         label.y = baseY;
@@ -1119,17 +1157,17 @@ void func_80024208(Gfx **gfx, int cycles, int count, int zero, int elapsed)
         g = 180;
         b = 97;
         if (OVER_KEY(x, 6.0f, 6.0f)) {
-            HIGHLIGHT_KEY('<');
+            HIGHLIGHT_KEY(KEYBOARD_KEY_LEFT);
         }
-        func_8000D914(36, (short)g, (short)b, 255);
+        textSetColor(36, (short)g, (short)b, 255);
         label.x = x;
-        func_8000D8F8(label.x, label.y);
-        func_8000E054(&dl, "<");
+        textSetPosition(label.x, label.y);
+        textDraw(&dl, "<");
         label.x = x + 2;
-        func_8000D8F8(label.x, label.y);
-        func_8000E054(&dl, "-");
-        func_8000D8F8(label.x, (short)(y + 1));
-        func_8000E054(&dl, "-");
+        textSetPosition(label.x, label.y);
+        textDraw(&dl, "-");
+        textSetPosition(label.x, (short)(y + 1));
+        textDraw(&dl, "-");
 
         x += 20;
         g = 180;
@@ -1138,19 +1176,20 @@ void func_80024208(Gfx **gfx, int cycles, int count, int zero, int elapsed)
             PULL_TO_KEY(x + 2, baseY - 1);
         }
         if (OVER_KEY(x, 6.0f, 6.0f)) {
-            HIGHLIGHT_KEY('>');
+            HIGHLIGHT_KEY(KEYBOARD_KEY_RIGHT);
         }
-        func_8000D914(36, (short)g, (short)b, 255);
+        textSetColor(36, (short)g, (short)b, 255);
         label.x = x + 2;
-        func_8000D8F8(label.x, label.y);
-        func_8000E054(&dl, ">");
+        textSetPosition(label.x, label.y);
+        textDraw(&dl, ">");
         label.x = x - 2;
-        func_8000D8F8(label.x, label.y);
-        func_8000E054(&dl, "-");
-        func_8000D8F8(label.x, (short)(y + 1));
-        func_8000E054(&dl, "-");
+        textSetPosition(label.x, label.y);
+        textDraw(&dl, "-");
+        textSetPosition(label.x, (short)(y + 1));
+        textDraw(&dl, "-");
 
-        if (D_8018D4C8 == 0) {
+        /* Only the full keyboard accepts spaces. The last key reads Cancel in letters-only mode. */
+        if (gKeyboardLettersOnly == 0) {
             x = 160;
             g = 180;
             b = 97;
@@ -1160,10 +1199,10 @@ void func_80024208(Gfx **gfx, int cycles, int count, int zero, int elapsed)
             if (OVER_KEY(x, 25.0f, 6.0f)) {
                 HIGHLIGHT_KEY(' ');
             }
-            func_8000D914(36, (short)g, (short)b, 255);
+            textSetColor(36, (short)g, (short)b, 255);
             label.x = x;
-            func_8000D8F8(label.x, label.y);
-            func_8000E054(&dl, D_800D4360);
+            textSetPosition(label.x, label.y);
+            textDraw(&dl, gTextSpace);
         }
 
         x = 230;
@@ -1173,140 +1212,145 @@ void func_80024208(Gfx **gfx, int cycles, int count, int zero, int elapsed)
             PULL_TO_KEY(x - 10, baseY - 1);
         }
         if (OVER_KEY(x - 15, 15.0f, 6.0f)) {
-            HIGHLIGHT_KEY('@');
+            HIGHLIGHT_KEY(KEYBOARD_KEY_END);
         }
-        if (D_8018D4E5 == '@') {
+        if (gKeyboardDisabledKey == KEYBOARD_KEY_END) {
             g = 32;
             b = 32;
-            if (D_8018D4E5 == D_8018D4E4) {
-                D_8018D4E4 = '\0';
+            if (gKeyboardDisabledKey == gKeyboardHoveredKey) {
+                gKeyboardHoveredKey = '\0';
             }
         }
-        func_8000D914(36, (short)g, (short)b, 255);
+        textSetColor(36, (short)g, (short)b, 255);
         label.x = x;
-        func_8000D8F8(label.x, label.y);
-        if (D_8018D4C8 != 0) {
-            func_8000E054(&dl, D_800D4858);
+        textSetPosition(label.x, label.y);
+        if (gKeyboardLettersOnly != 0) {
+            textDraw(&dl, gTextCancel);
         } else {
-            func_8000E054(&dl, D_800D4864);
+            textDraw(&dl, gTextEnd);
         }
-        func_8000D914(64, 64, 64, 255);
-        func_8000D8F8(160, 210);
-        if (D_8018D4C8 == 0) {
-            if (D_8018D4CC != 0) {
-                func_8000E054(&dl, D_800D430C);
+        /* Show case and selection hints where available, then pull a resting cursor toward a nearby key. */
+        textSetColor(64, 64, 64, 255);
+        textSetPosition(160, 210);
+        if (gKeyboardLettersOnly == 0) {
+            if (gKeyboardUppercase != 0) {
+                textDraw(&dl, gTextLowerCaseHint);
             } else {
-                func_8000E054(&dl, D_800D42E0);
+                textDraw(&dl, gTextUpperCaseHint);
             }
-            func_8000D8F8(160, 30);
-            func_8000E054(&dl, D_800D4338);
+            textSetPosition(160, 30);
+            textDraw(&dl, gTextLetterHint);
         }
-        sx = (float)D_80114668[0].stickX / 100.0;
+        sx = STICK_X;
         if (sx < 0.2 && -sx < 0.2) {
-            sy = (float)D_80114668[0].stickY / 100.0;
+            sy = STICK_Y;
             if (sy < 0.2 && -sy < 0.2) {
-                D_8018D4D8.x += pullX * D_80190068 * D_8018D4E0;
-                D_8018D4D8.y += pullY * D_80190068 * D_8018D4E0;
+                gKeyboardCursor.x += pullX * gFrameSeconds * gKeyboardIdleTime;
+                gKeyboardCursor.y += pullY * gFrameSeconds * gKeyboardIdleTime;
             }
         }
+        /* Draw four dots at each of four distances from the cursor center. */
         r = (int)(RANDOM() * 191.0f + 64.0f);
         g = (int)(RANDOM() * 191.0f + 64.0f);
         b = (int)(RANDOM() * 191.0f + 64.0f);
         for (i = 0; i < 4; i++) {
-            d = i + 4;
-            x = (int)D_8018D4D8.x;
-            y = (int)D_8018D4D8.y;
-            func_800BFFF0(buf, ".");
-            func_8000D914((short)r, (short)g, (short)b, 128);
-            lowerRight.x = x + d;
-            lowerRight.y = y + d;
-            func_8000D8F8(lowerRight.x, lowerRight.y);
-            func_8000E054(&dl, buf);
-            upperLeft.y = y - d;
-            func_8000D8F8(lowerRight.x, upperLeft.y);
-            func_8000E054(&dl, buf);
-            upperLeft.x = x - d;
-            func_8000D8F8(upperLeft.x, lowerRight.y);
-            func_8000E054(&dl, buf);
-            func_8000D8F8(upperLeft.x, upperLeft.y);
-            func_8000E054(&dl, buf);
+            cursorOffset = i + 4;
+            x = (int)gKeyboardCursor.x;
+            y = (int)gKeyboardCursor.y;
+            formatText(buf, ".");
+            textSetColor((short)r, (short)g, (short)b, 128);
+            lowerRight.x = x + cursorOffset;
+            lowerRight.y = y + cursorOffset;
+            textSetPosition(lowerRight.x, lowerRight.y);
+            textDraw(&dl, buf);
+            upperLeft.y = y - cursorOffset;
+            textSetPosition(lowerRight.x, upperLeft.y);
+            textDraw(&dl, buf);
+            upperLeft.x = x - cursorOffset;
+            textSetPosition(upperLeft.x, lowerRight.y);
+            textDraw(&dl, buf);
+            textSetPosition(upperLeft.x, upperLeft.y);
+            textDraw(&dl, buf);
         }
     }
-    if (D_800DDE20 == GAME_WON && D_800DDE38 > 0.0f) {
-        func_80022E6C(&dl);
+    /* Draw level-end bonus screen, stage-complete banner, pause menu, and debug cheat line. */
+    if (gGameState == GAME_WON && gBonusScreenTime > 0.0f) {
+        statusDrawBonusScreen(&dl);
     }
-    if (D_800DDE20 == 7) {
-        func_8000D914(128, 255, 255, 255);
-        func_8000D8F8(160, 48);
-        switch (D_8013E4E6) {
-        case 4:
-            func_800BFFF0(buf, D_800D59A8);
+    if (gGameState == GAME_LEFT) {
+        textSetColor(128, 255, 255, 255);
+        textSetPosition(160, 48);
+        switch (gLevel) {
+        case LEVEL_ECHO_BASE:
+            formatText(buf, gTextCompleteEchoBase);
             break;
-        case 14:
-            func_800BFFF0(buf, D_800D59BC);
+        case LEVEL_GALL:
+            formatText(buf, gTextCompleteGall);
             break;
-        case 20:
-            func_800BFFF0(buf, D_800D59D0);
+        case LEVEL_FREIGHTER:
+            formatText(buf, gTextCompleteFreighter);
             break;
-        case 21:
-            func_800BFFF0(buf, D_800D59E4);
+        case LEVEL_FREIGHTER_2:
+            formatText(buf, gTextCompleteFreighter2);
             break;
-        case 26:
-            func_800BFFF0(buf, D_800D59F8);
+        case LEVEL_PALACE:
+            formatText(buf, gTextCompletePalace);
             break;
         default:
-            func_800BFFF0(buf, D_800D4384);
+            formatText(buf, gTextStageComplete);
             break;
         }
-        func_8000E054(&dl, buf);
+        textDraw(&dl, buf);
     }
-    if (func_800265E4() == 1) {
-        if (D_800D3F30 != 0) {
-            D_800D3F34 = 1;
+    /* Draw the pause and cheat menus before flushing the queued borders. */
+    if (gameIsPaused() == PAUSE_ON) {
+        if (gCheatMenuActive != 0) {
+            gShowVersionOverlay = 1;
         }
-        func_80021420(&dl);
+        pauseDraw(&dl);
     }
-    if (D_800D3F30 != 0) {
-        func_8000D914(255, 0, 255, 255);
-        func_8000D8F8(160, 24);
-        func_800BFFF0(buf, "~c~o%s", D_800D3F3C[D_800D3F38]);
-        func_8000E054(&dl, buf);
+    if (gCheatMenuActive != 0) {
+        textSetColor(255, 0, 255, 255);
+        textSetPosition(160, 24);
+        formatText(buf, "~c~o%s", gCheatLabels[gCheatCursor]);
+        textDraw(&dl, buf);
     }
-    func_80021190(&dl);
+    statusDrawBoxes(&dl);
     *gfx = dl;
-    D_800DDDFC++;
+    gStatusFrameCount++;
 }
 
 /* guess: one structure, because PAL counts frames without keeping the address */
 struct {
     int frames;
-    int cycles;                         /* that func_80025F98 took last time, 0x800DDE14 */
-} D_800DDE10 = {0, 0};
+    int cycles;                         /* that statusDraw took last time, 0x800DDE14 */
+} gStatusTiming = {0, 0};
 
 /* Time at entry to the previous status draw. */
 
-unsigned long long D_8018D168;
+unsigned long long gStatusDrawStart;
 
-void func_80025F98(Gfx **gfx)
+/* Draws the overlays. Measures the time since the last call, and how long the drawing takes, for the next call. */
+void statusDraw(Gfx **gfx)
 {
     Gfx *dl;
     unsigned long long now;
     int elapsed;
 
-    if (D_800DDE10.cycles > 0) {
-        now = func_800BAD48();
-        elapsed = now - D_8018D168;
+    if (gStatusTiming.cycles > 0) {
+        now = counterRead();
+        elapsed = now - gStatusDrawStart;
     } else {
         elapsed = 0;
-        now = func_800BAD48();
+        now = counterRead();
     }
-    D_8018D168 = now;
+    gStatusDrawStart = now;
     dl = *gfx;
-    func_8001E44C(&dl);
-    func_80024208(&dl, D_800DDE10.cycles, D_8018D0A0, 0, elapsed);
-    func_8001E574(&dl);
+    spriteModeBegin(&dl);
+    statusDrawOverlays(&dl, gStatusTiming.cycles, gStarDrawCycles, 0, elapsed);
+    spriteModeEnd(&dl);
     dl--;
     *gfx = dl;
-    D_800DDE10.frames++;
-    D_800DDE10.cycles = func_800BAD48() - D_8018D168;
+    gStatusTiming.frames++;
+    gStatusTiming.cycles = counterRead() - gStatusDrawStart;
 }

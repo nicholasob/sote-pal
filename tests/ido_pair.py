@@ -10,9 +10,9 @@ from collections import defaultdict
 from io import BytesIO
 from struct import Struct
 
-from elftools.elf.elffile import ELFFile
 from ido_linker import link_objects
 from rom import BOOT
+from variables import ELFFile
 
 WORD = Struct(">I")
 SECTIONS = (".text", ".rodata", ".data")

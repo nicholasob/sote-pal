@@ -3,8 +3,7 @@
 
 #include "display_init.h"
 
-/* Color and alpha sources for one cycle of the combiner.
- * guess: descriptive names for the formulas and render modes. */
+/* Color and alpha sources for one cycle of the combiner. */
 #define LOD_RGB 13
 #define LOD_ALPHA 0
 #define ALPHA_ONE 6
@@ -21,7 +20,7 @@
 
 /* The blender interleaves four two-bit selectors from each cycle.
  * The fields below are in the second cycle's positions. */
-#define BLEND_ALPHA  BLEND_WITH_MEMORY_FIRST
+#define BLEND_ALPHA  BLEND_WITH_MEMORY_SECOND
 #define BLEND_SOLID  (BLEND_ALPHA | 1 << 16)
 #define BLEND_PASS   (3 << 24 | 2 << 16)
 #define BLEND_FOG    (3U << 28 | 2 << 24)

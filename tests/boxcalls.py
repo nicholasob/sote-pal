@@ -12,13 +12,13 @@ BLOCK_SLEEPS = 0x4000
 BLOCK_STOPPED = 0x8000
 BLOCK_RESTS = BLOCK_WAITS | BLOCK_SLEEPS | BLOCK_STOPPED
 
-BLOCK_PUSH = 0x80034B7C         # func_80034B7C (src/racer_contact.c)
-BOX_PUSH = 0x800553E8           # func_800553E8 (src/scenery.c)
+BLOCK_PUSH = 0x80034B7C         # func_80034B7C (src/block.c)
+BOX_PUSH = 0x800553E8           # func_800553E8 (src/box.c)
 VEC3_LENGTH = 0x8000F0A4        # vec3Length (src/geometry.c)
 VEC3_NORMALIZE = 0x8000F1E0     # vec3Normalize (src/geometry.c)
 VEC3_SCALE = 0x8000F2C8         # vec3Scale (src/geometry.c)
 MAT4_TRANSFORM = 0x80010398     # mat4TransformPoint (src/geometry.c)
-SQRT_FLOAT = 0x800BE510         # sqrtf (src/main/800BE510.c)
+SQRT_FLOAT = 0x800BE510         # sqrtf (src/math/sqrt.c)
 
 ROUTINES = {
     BLOCK_PUSH, BOX_PUSH,
@@ -378,7 +378,7 @@ def exercise(results, sections):
     run_block("block rotated GOES_OUT opposed", rot_frame, asym_low, asym_high, 15.0,
               c_rot, p_rot, 2.0, state=BLOCK_GOES_OUT, direction=rot_dir, want_hit=True, want_opposed=1)
 
-    # func_800553E8 (Boxx vs sphere; always returns 0)
+    # func_800553E8 (Box vs sphere; always returns 0)
     h, hh = 4.0, 12.0
 
     # Broad-phase (uses halfHeight + radius) far miss, cutoff, and exact equality.
@@ -439,7 +439,7 @@ def exercise(results, sections):
     run_boxx("boxx tilted panel world-space downLimit", tilted_frame, h, hh,
              _transform_point((0.0, 0.5, 0.0), tilt_w), 1.5, box_flags=1, want_hit=True, want_on_top=1)
 
-    # Translated and rotated+translated 3D frames for Boxx.
+    # Translated and rotated+translated 3D frames for Box.
     for frame_name, frame in (("translated", trans_frame), ("rotated", rot_frame)):
         to_w, _ = frame
         for case_name, local_pt, exp_hit in (

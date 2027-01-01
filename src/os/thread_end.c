@@ -1,23 +1,24 @@
+#include "processor.h"
 #include "thread.h"
 
 /* guess: unit boundary at the end of the debug I/O code. */
 /* Remove a thread. Zero stands for the running one. */
-void func_800CCDA0(OSThread *thread)
+void threadEnd(OSThread *thread)
 {
-    register unsigned int mask = func_800C4BE0();
+    register unsigned int mask = interruptsDisable();
     register OSThread *previous;
     register OSThread *current;
 
     if (thread == 0) {
-        thread = D_800E9AE0;
+        thread = gRunningThread;
     } else if (thread->state != THREAD_STOPPED) {
-        func_800C4C20(thread->queue, thread);
+        threadQueueRemove(thread->queue, thread);
     }
 
-    if (D_800E9ADC == thread) {
-        D_800E9ADC = D_800E9ADC->activeNext;
+    if (gActiveThreads == thread) {
+        gActiveThreads = gActiveThreads->activeNext;
     } else {
-        previous = D_800E9ADC;
+        previous = gActiveThreads;
         current = previous->activeNext;
         while (current != 0) {
             if (current == thread) {
@@ -29,8 +30,8 @@ void func_800CCDA0(OSThread *thread)
         }
     }
 
-    if (thread == D_800E9AE0) {
-        func_800C5388();
+    if (thread == gRunningThread) {
+        threadDispatch();
     }
-    func_800C4C00(mask);
+    interruptsRestore(mask);
 }

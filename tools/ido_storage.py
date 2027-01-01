@@ -2,6 +2,8 @@
 from collections import defaultdict
 import re
 
+from variables import variable
+
 
 WIDTH = {b".byte": 1, b".half": 2, b".word": 4, b".float": 4, b".double": 8, b".dword": 8}
 
@@ -39,14 +41,14 @@ def listing_sizes(listing, names):
             current = None
         elif op == b".lcomm":
             name, length = fields[1].split()
-            sizes[".bss", name.decode("ascii")].append(int(length))
+            sizes[".bss", variable(name.decode("ascii"))].append(int(length))
             current = None
         elif op == b".align" and section == ".data":
             mask = (1 << int(fields[1])) - 1
             offset = (offset + mask) & ~mask
             current = None
         elif op.endswith(b":") and section:
-            key = section, op[:-1].decode("ascii")
+            key = section, variable(op[:-1].decode("ascii"))
             current = key if section == ".data" or key in names else None
             if section == ".data" and op.startswith(b"$$"):
                 anonymous[offset] = key

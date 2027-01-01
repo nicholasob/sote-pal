@@ -32,7 +32,7 @@ typedef struct {
     unsigned int scale;
 } VideoScale;
 
-/* guess: the complete VI state, 0x30 bytes, from func_800C12A0 and func_800CA980. */
+/* guess: the complete VI state, 0x30 bytes, from videoInit and videoSwapContext. */
 typedef struct {
     unsigned short state;
     unsigned short retraceCount;
@@ -47,16 +47,25 @@ typedef struct {
 
 enum { VI_PAL_FIRST = 14, VI_MODE_COUNT = 28, VI_NTSC_DEFAULT = 2, VI_PAL_DEFAULT = VI_PAL_FIRST + 2 };
 
-extern int D_800E9168;          /* guess: nonzero selects the NTSC clock */
-extern int D_800E916C;          /* video clock in Hz */
-extern VideoMode D_800E9170;
-extern VideoMode D_800E9210[VI_MODE_COUNT];
-extern VideoMode D_800E9E40;
+/* Bits of VideoContext.state. */
+#define STATE_X_SCALE 0x02
+#define STATE_Y_SCALE 0x04
+#define STATE_CONTROL_CHANGED 0x08
+#define STATE_SWAP_BUFFER 0x10          /* new framebuffer staged by videoSetNextBuffer */
+#define STATE_BLACK 0x20                /* blank display by zeroing hStart */
+#define STATE_REPEAT_LINE 0x40
+#define STATE_REPEAT_LINE_OFFSET 0x80
 
-extern VideoContext *D_800E9164; /* guess: state for the next retrace */
-extern VideoContext *D_800E9160; /* guess: state on display */
+extern int gVideoIsNtsc;        /* nonzero selects NTSC, zero selects PAL */
+extern int gVideoClock;         /* video clock in Hz */
+extern VideoMode gVideoPalMode;
+extern VideoMode gVideoModes[VI_MODE_COUNT];
+extern VideoMode gVideoNtscMode;
 
-/* guess: requests come in pairs that switch a feature on or off. */
+extern VideoContext *gVideoNextContext; /* video context staged for the next retrace */
+extern VideoContext *gVideoCurrentContext; /* video context currently on display */
+
+/* Requests for videoSetFeatures come in pairs that switch a feature on or off. */
 #define FEATURE_GAMMA_ON 0x01
 #define FEATURE_GAMMA_OFF 0x02
 #define FEATURE_GAMMA_DITHER_ON 0x04
@@ -66,10 +75,16 @@ extern VideoContext *D_800E9160; /* guess: state on display */
 #define FEATURE_DITHER_FILTER_ON 0x40
 #define FEATURE_DITHER_FILTER_OFF 0x80
 
-void func_800C19B0(unsigned char black);
-void func_800C1FC0(void *buffer);
-void func_800C3140(unsigned int features);
-void *func_800C3520(void);
-void *func_800C3560(void);
+void videoInit(void);
+void videoManagerStart(int priority);
+void videoSetBlack(unsigned char black);
+void videoSetNextBuffer(void *buffer);
+void videoSetEvent(OSMesgQueue *queue, OSMesg message, int retraceCount);
+void videoSetFeatures(unsigned int features);
+void *videoGetNextBuffer(void);
+void *videoGetCurrentBuffer(void);
+VideoContext *videoGetCurrentContext(void);
+
+extern void videoSwapContext(void);
 
 #endif

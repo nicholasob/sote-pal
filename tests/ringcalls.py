@@ -8,13 +8,13 @@ from resources import GUARD, RAM
 ALLOC_PARTICLE = 0x800645C0     # func_800645C0 (src/particles.c)
 RESET_PARTICLE = 0x80064700     # func_80064700 (src/particles.c)
 FREE_PARTICLE = 0x800655C0      # func_800655C0 (src/particles.c)
-SPAWN_SHOT = 0x800324B0         # func_800324B0 (src/racer_math.c)
+SPAWN_SHOT = 0x800324B0         # func_800324B0 (src/shot.c)
 
 CODE_ROUTINES = {
     LOAD_LEVEL, ALLOC_PARTICLE, RESET_PARTICLE, FREE_PARTICLE, SPAWN_SHOT,
     0x8001193C,                 # func_8001193C (src/geometry.c)
-    0x80019038,                 # func_80019038 (src/lookup.c)
-    0x800102E0,                 # mat4Rotate (src/geometry.c)
+    0x80019038,                 # func_80019038 (src/area.c)
+    0x800102E0,                 # mat4TransformDirection (src/geometry.c)
     0x8000F2C8,                 # vec3Scale (src/geometry.c)
     0x800BAE60, 0x800BB3F0, 0x800C1F60, 0x800C1D30,
     0x800CB430, 0x800CB530, 0x800C00A0, 0x800C0210,

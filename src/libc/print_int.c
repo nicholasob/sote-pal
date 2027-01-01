@@ -1,54 +1,56 @@
 #include "print.h"
+#include "routines.h"
 
-static char ldigs[] = "0123456789abcdef";
-static char udigs[] = "0123456789ABCDEF";
+static char lowerDigits[] = "0123456789abcdef";
+static char upperDigits[] = "0123456789ABCDEF";
 
-void func_800CDB50(_Pft *args, char code)
+/* Formats an integer into base 8, 10 or 16 digits and computes leading zero padding. */
+void printFormatInteger(_Pft *state, char code)
 {
-    char buff[24];
-    const char *num_map;
+    char digits[24];                    /* holds up to 22 octal digits of a 64-bit integer */
+    const char *digitTable;
     int base;
-    int idx;
+    int pos;
     unsigned long long num;
-    lldiv_t quotrem;
+    lldiv_t divResult;
 
     if (code == 'X') {
-        num_map = udigs;
+        digitTable = upperDigits;
     } else {
-        num_map = ldigs;
+        digitTable = lowerDigits;
     }
 
     base = (code == 'o') ? 8 : ((code != 'x' && code != 'X') ? 10 : 16);
-    idx = 24;
-    num = args->v.ll;
+    pos = 24;
+    num = state->v.ll;
 
-    if ((code == 'd' || code == 'i') && args->v.ll < 0) {
+    if ((code == 'd' || code == 'i') && state->v.ll < 0) {
         num = -num;
     }
 
-    if (num != 0 || args->prec != 0) {
-        buff[--idx] = num_map[num % base];
+    if (num != 0 || state->prec != 0) {
+        digits[--pos] = digitTable[num % base];
     }
 
-    args->v.ll = num / base;
+    state->v.ll = num / base;
 
-    while (args->v.ll > 0 && idx > 0) {
-        quotrem = func_800CECD0(args->v.ll, base);
-        args->v.ll = quotrem.quotient;
-        buff[--idx] = num_map[quotrem.remainder];
+    while (state->v.ll > 0 && pos > 0) {
+        divResult = divideWide(state->v.ll, base);
+        state->v.ll = divResult.quotient;
+        digits[--pos] = digitTable[divResult.remainder];
     }
 
-    args->n1 = 24 - idx;
-    func_800C9790(args->s, buff + idx, args->n1);
+    state->n1 = 24 - pos;
+    bytesCopy(state->s, digits + pos, state->n1);
 
-    if (args->n1 < args->prec) {
-        args->nz0 = args->prec - args->n1;
+    if (state->n1 < state->prec) {
+        state->nz0 = state->prec - state->n1;
     }
 
-    if (args->prec < 0 && (args->flags & (_FZE | _FMI)) == _FZE) {
-        idx = args->width - args->n0 - args->nz0 - args->n1;
-        if (idx > 0) {
-            args->nz0 += idx;
+    if (state->prec < 0 && (state->flags & (FMT_ZERO | FMT_LEFT)) == FMT_ZERO) {
+        pos = state->width - state->n0 - state->nz0 - state->n1;
+        if (pos > 0) {
+            state->nz0 += pos;
         }
     }
 }

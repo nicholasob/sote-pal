@@ -1,10 +1,11 @@
-/* guess: file and bit name. PAL has padding in front of this function. */
-#include "task.h"
+/* guess: file name. PAL has padding in front of this function. */
 #include "sp_registers.h"
+#include "task.h"
 
 #define SP_SET_YIELD 0x400
 
-void func_800C0C80(void)
+/* Signals the running signal processor task to yield. */
+void coprocessorTaskYield(void)
 {
-    func_800C9E40(SP_SET_YIELD);
+    coprocessorSetStatus(SP_SET_YIELD);
 }

@@ -1,29 +1,31 @@
 #include "debug_io.h"
+#include "processor.h"
 
-/* guess: file split. Twelve bytes of padding precede func_800CCC70. */
-int D_800E9EC0 = 0;             /* read by the interrupt handler func_800C4C60 only */
-unsigned int D_800E9EC4 = 1;    /* guess: the debug port is free */
+/* guess: file split. Twelve bytes of padding precede debugSendPacket. */
+int gDebugPostWriteEvent = 0;       /* read by the interrupt handler exceptionHandler only */
+unsigned int gDebugPortFree = 1;    /* nonzero when the debug port is ready for another write */
 
-void func_800CCC70(unsigned int type, int len, unsigned char *buf)
+/* Waits for the debug port to be free and sends one typed packet of up to 3 bytes. */
+void debugSendPacket(unsigned int type, int len, unsigned char *buf)
 {
-    RdbPacket pkt;
+    RdbPacket packet;
     int i;
     unsigned int mask;
 
-    pkt.type = type;
-    pkt.length = len;
+    packet.type = type;
+    packet.length = len;
     for (i = 0; i < len; i++) {
-        pkt.buf[i] = buf[i];
+        packet.buf[i] = buf[i];
     }
-    while (!func_800CEC70(&D_800E9EC4)) {
+    while (!atomicTryDecrement(&gDebugPortFree)) {
         ;
     }
-    mask = func_800C4BE0();
-    RDB_BASE_REG = *(unsigned int *)&pkt;
-    while (!(func_800CEC60() & CAUSE_IP6)) {
+    mask = interruptsDisable();
+    RDB_BASE_REG = *(unsigned int *)&packet;
+    while (!(cpuGetCause() & DEBUG_WRITE_PENDING)) {
         ;
     }
     RDB_WRITE_INTR_REG = 0;
-    D_800E9EC4++;
-    func_800C4C00(mask);
+    gDebugPortFree++;
+    interruptsRestore(mask);
 }

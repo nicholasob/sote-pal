@@ -1,101 +1,97 @@
 #include "fx.h"
+#include "os/memory.h"
 
-#define AL_TEMP_0    0x000
-#define AL_TEMP_1    0x140
-#define AL_TEMP_2    0x280
-#define AL_AUX_L_OUT 0x6C0
-#define AL_AUX_R_OUT 0x800
-
-#define UNITY_PITCH 32768.0f
-
-#define SWAP(in, out) { short t = out; out = in; in = t; }
-
-extern unsigned int func_800BEBC0(void *vaddr);
+#define SWAP(in, out) { short temp = out; out = in; in = temp; }
 
 /* guess: declaration order. IDO emits the bus helpers before their caller at -O3. */
-float func_800CCEC0(ALDelay *d, int count);
-Acmd *func_800CCF68(ALLowPass *lp, int buff, int count, Acmd *p);
-Acmd *func_800CD020(ALFx *r, short *curr_ptr, int buff, int count, Acmd *p);
-Acmd *func_800CD1A8(ALFx *r, short *curr_ptr, int buff, int count, Acmd *p);
-Acmd *func_800CD334(ALFx *r, ALDelay *d, int buff, int incount, Acmd *p);
+float audioEffectModulate(ALDelay *delay, int count);
+Acmd *audioEffectApplyLowPass(ALLowPass *lowPass, int dmemBuf, int count, Acmd *cmdList);
+Acmd *audioEffectSaveBuffer(ALFx *fx, short *currPtr, int dmemBuf, int count, Acmd *cmdList);
+Acmd *audioEffectLoadBuffer(ALFx *fx, short *currPtr, int dmemBuf, int count, Acmd *cmdList);
+Acmd *audioEffectLoadOutput(ALFx *fx, ALDelay *delay, int destBuf, int inCount, Acmd *cmdList);
 
-Acmd *func_800CD788(void *filter, short *outp, int outCount, int sampleOffset, Acmd *p)
+/* Runs all delay, feedback, modulation and low-pass sections on the auxiliary bus signal. */
+Acmd *audioEffectRender(void *filter, short *outp, int outCount, int sampleOffset, Acmd *cmdList)
 {
-    Acmd *ptr = p;
-    ALFx *r = (ALFx *)filter;
-    ALFilter *f = r->filter.source;
-    short i, buff1, buff2, input, output;
-    short *in_ptr, *out_ptr, gain, *prev_out_ptr = 0;
-    ALDelay *d, *pd;
+    Acmd *cmd = cmdList;
+    ALFx *fx = (ALFx *)filter;
+    ALFilter *source = fx->filter.source;
+    short i, inBuf, outBuf, input, output;
+    short *inPtr, *outPtr, gain, *prevOutPtr = 0;
+    ALDelay *delay, *prevDelay;
 
-    ptr = (*f->handler)(f, outp, outCount, sampleOffset, ptr);
+    cmd = (*source->handler)(source, outp, outCount, sampleOffset, cmd);
 
     input = AL_AUX_L_OUT;
     output = AL_AUX_R_OUT;
-    buff1 = AL_TEMP_0;
-    buff2 = AL_TEMP_1;
+    inBuf = AL_TEMP_0;
+    outBuf = AL_TEMP_1;
 
-    aSetBuffer(ptr++, 0, 0, 0, outCount << 1);
-    aMix(ptr++, 0, 0xDA83, AL_AUX_L_OUT, input);
-    aMix(ptr++, 0, 0x5A82, AL_AUX_R_OUT, input);
+    /* Mix both channels into the left buffer at about 70.7% each. The left input is already there. */
+    aSetBuffer(cmd++, 0, 0, 0, outCount << 1);
+    aMix(cmd++, 0, 0xDA83, AL_AUX_L_OUT, input);
+    aMix(cmd++, 0, 0x5A82, AL_AUX_R_OUT, input);
 
-    ptr = func_800CD020(r, r->input, input, outCount, ptr);
+    cmd = audioEffectSaveBuffer(fx, fx->input, input, outCount, cmd);
 
-    aClearBuffer(ptr++, output, outCount << 1);
+    aClearBuffer(cmd++, output, outCount << 1);
 
-    for (i = 0; i < r->section_count; i++) {
-        d = &r->delay[i];
-        in_ptr = &r->input[-d->input];
-        out_ptr = &r->input[-d->output];
+    /* Each section of the delay line: read it at both ends, mix, filter, write it back and add it to the output. */
+    for (i = 0; i < fx->section_count; i++) {
+        delay = &fx->delay[i];
+        inPtr = &fx->input[-delay->input];
+        outPtr = &fx->input[-delay->output];
 
-        if (in_ptr == prev_out_ptr) {
-            SWAP(buff1, buff2);
+        if (inPtr == prevOutPtr) {
+            SWAP(inBuf, outBuf);
         } else {
-            ptr = func_800CD1A8(r, in_ptr, buff1, outCount, ptr);
+            cmd = audioEffectLoadBuffer(fx, inPtr, inBuf, outCount, cmd);
         }
 
-        ptr = func_800CD334(r, d, buff2, outCount, ptr);
+        cmd = audioEffectLoadOutput(fx, delay, outBuf, outCount, cmd);
 
-        if (d->ffcoef) {
-            aMix(ptr++, 0, (unsigned short)d->ffcoef, buff1, buff2);
-            if (!d->rs && !d->lp) {
-                ptr = func_800CD020(r, out_ptr, buff2, outCount, ptr);
+        if (delay->ffcoef) {
+            aMix(cmd++, 0, (unsigned short)delay->ffcoef, inBuf, outBuf);
+            if (!delay->rs && !delay->lp) {
+                cmd = audioEffectSaveBuffer(fx, outPtr, outBuf, outCount, cmd);
             }
         }
 
-        if (d->fbcoef) {
-            aMix(ptr++, 0, (unsigned short)d->fbcoef, buff2, buff1);
-            ptr = func_800CD020(r, in_ptr, buff1, outCount, ptr);
+        if (delay->fbcoef) {
+            aMix(cmd++, 0, (unsigned short)delay->fbcoef, outBuf, inBuf);
+            cmd = audioEffectSaveBuffer(fx, inPtr, inBuf, outCount, cmd);
         }
 
-        if (d->lp) {
-            ptr = func_800CCF68(d->lp, buff2, outCount, ptr);
+        if (delay->lp) {
+            cmd = audioEffectApplyLowPass(delay->lp, outBuf, outCount, cmd);
         }
 
-        if (!d->rs) {
-            ptr = func_800CD020(r, out_ptr, buff2, outCount, ptr);
+        if (!delay->rs) {
+            cmd = audioEffectSaveBuffer(fx, outPtr, outBuf, outCount, cmd);
         }
 
-        gain = d->gain;
+        gain = delay->gain;
         if (gain) {
-            aMix(ptr++, 0, (unsigned short)gain, buff2, output);
+            aMix(cmd++, 0, (unsigned short)gain, outBuf, output);
         }
 
-        pd = d;
-        prev_out_ptr = &r->input[pd->output];
+        /* Original PAL uses +prevDelay->output here rather than -prevDelay->output. */
+        prevDelay = delay;
+        prevOutPtr = &fx->input[prevDelay->output];
     }
 
-    r->input += outCount;
-    if (r->input > r->base + r->length) {
-        r->input -= r->length;
+    fx->input += outCount;
+    if (fx->input > fx->base + fx->length) {
+        fx->input -= fx->length;
     }
 
-    aDMEMMove(ptr++, output, input, outCount << 1);
+    aDMEMMove(cmd++, output, input, outCount << 1);
 
-    return ptr;
+    return cmd;
 }
 
-int func_800CD770(void *filter, int paramID, void *param)
+/* Sets the upstream source filter of an audio effect bus. */
+int audioEffectSetParameter(void *filter, int paramID, void *param)
 {
     if (paramID == AL_FILTER_SET_SOURCE) {
         ((ALFilter *)filter)->source = (ALFilter *)param;
@@ -103,40 +99,41 @@ int func_800CD770(void *filter, int paramID, void *param)
     return 0;
 }
 
-int func_800CD558(void *filter, int paramID, void *param)
+/* Changes one setting of a delay section. Each section has eight of them, and the first starts at FX_PARAM_BASE. */
+int audioEffectSetSection(void *filter, int paramID, void *param)
 {
-    ALFx *f = (ALFx *)filter;
-    int p = (paramID - 2) % 8;
-    int s = (paramID - 2) / 8;
-    int val = *(int *)param;
+    ALFx *fx = (ALFx *)filter;
+    int field = (paramID - FX_PARAM_BASE) % FX_SECTION_PARAMS;
+    int section = (paramID - FX_PARAM_BASE) / FX_SECTION_PARAMS;
+    int value = *(int *)param;
 
-    switch (p) {
-        case 0:
-            f->delay[s].input = val;
+    switch (field) {
+        case FX_SECTION_INPUT:
+            fx->delay[section].input = value;
             break;
-        case 1:
-            f->delay[s].output = val;
+        case FX_SECTION_OUTPUT:
+            fx->delay[section].output = value;
             break;
-        case 3:
-            f->delay[s].ffcoef = val;
+        case FX_SECTION_FEEDFORWARD:
+            fx->delay[section].ffcoef = value;
             break;
-        case 2:
-            f->delay[s].fbcoef = val;
+        case FX_SECTION_FEEDBACK:
+            fx->delay[section].fbcoef = value;
             break;
-        case 4:
-            f->delay[s].gain = val;
+        case FX_SECTION_GAIN:
+            fx->delay[section].gain = value;
             break;
-        case 5:
-            f->delay[s].rsinc = (float)val / 16777215.0f;
+        case FX_SECTION_MOD_RATE:
+            fx->delay[section].rsinc = (float)value / 16777215.0f;
             break;
-        case 6: {
-            ALDelay *d = &f->delay[s];
-            d->rsgain = (d->output - d->input) * ((float)val / 173123.404906676);
+        case FX_SECTION_MOD_DEPTH: {
+            ALDelay *delay = &fx->delay[section];
+            delay->rsgain = (delay->output - delay->input) * ((float)value / 173123.404906676);
             break;
         }
-        case 7:
-            if (f->delay[s].lp) {
-                f->delay[s].lp->fc = val;
+        case FX_SECTION_LOWPASS:
+            if (fx->delay[section].lp) {
+                fx->delay[section].lp->fc = value;
             }
             break;
         default:
@@ -145,129 +142,134 @@ int func_800CD558(void *filter, int paramID, void *param)
     return 0;
 }
 
-Acmd *func_800CD334(ALFx *r, ALDelay *d, int buff, int incount, Acmd *p)
+/* Loads a delay section output tap into DMEM, applying modulated resampling when enabled. */
+Acmd *audioEffectLoadOutput(ALFx *fx, ALDelay *delay, int destBuf, int inCount, Acmd *cmdList)
 {
-    Acmd *ptr = p;
+    Acmd *cmd = cmdList;
     int ratio;
     int count;
-    int rbuff = AL_TEMP_2;
-    short *out_ptr;
-    float fincount;
-    float fratio;
+    int resampleBuf = AL_TEMP_2;
+    short *outPtr;
+    float floatInCount;
+    float floatRatio;
     float delta;
-    int ramalign = 0;
+    int ramAlign = 0;
     int length;
 
-    if (d->rs) {
-        length = d->output - d->input;
-        delta = func_800CCEC0(d, incount);
+    if (delay->rs) {
+        length = delay->output - delay->input;
+        delta = audioEffectModulate(delay, inCount);
         delta /= length;
         delta = (int)(delta * UNITY_PITCH);
         delta = delta / UNITY_PITCH;
-        fratio = 1.0 - delta;
-        fincount = d->rs->delta + (fratio * (float)incount);
-        count = (int)fincount;
-        d->rs->delta = fincount - (float)count;
+        floatRatio = 1.0 - delta;
+        floatInCount = delay->rs->delta + (floatRatio * (float)inCount);
+        count = (int)floatInCount;
+        delay->rs->delta = floatInCount - (float)count;
 
-        out_ptr = &r->input[-(d->output - d->rsdelta)];
-        ramalign = ((int)out_ptr & 0x7) >> 1;
-        ptr = func_800CD1A8(r, out_ptr - ramalign, rbuff, count + ramalign, ptr);
+        outPtr = &fx->input[-(delay->output - delay->rsdelta)];
+        ramAlign = ((int)outPtr & 0x7) >> 1;
+        cmd = audioEffectLoadBuffer(fx, outPtr - ramAlign, resampleBuf, count + ramAlign, cmd);
 
-        aSetBuffer(ptr++, 0, rbuff + (ramalign << 1), buff, incount << 1);
-        ratio = (int)(fratio * UNITY_PITCH);
-        aResample(ptr++, d->rs->first, ratio, func_800BEBC0(d->rs->state));
-        d->rs->first = 0;
-        d->rsdelta += count - incount;
+        aSetBuffer(cmd++, 0, resampleBuf + (ramAlign << 1), destBuf, inCount << 1);
+        ratio = (int)(floatRatio * UNITY_PITCH);
+        aResample(cmd++, delay->rs->first, ratio, addressToPhysical(delay->rs->state));
+        delay->rs->first = A_CONTINUE;
+        delay->rsdelta += count - inCount;
     } else {
-        out_ptr = &r->input[-d->output];
-        ptr = func_800CD1A8(r, out_ptr, buff, incount, ptr);
+        outPtr = &fx->input[-delay->output];
+        cmd = audioEffectLoadBuffer(fx, outPtr, destBuf, inCount, cmd);
     }
 
-    return ptr;
+    return cmd;
 }
 
-Acmd *func_800CD1A8(ALFx *r, short *curr_ptr, int buff, int count, Acmd *p)
+/* Emits commands to load count samples from the circular delay buffer into DMEM. */
+Acmd *audioEffectLoadBuffer(ALFx *fx, short *currPtr, int dmemBuf, int count, Acmd *cmdList)
 {
-    Acmd *ptr = p;
-    short *updated_ptr;
-    int before_end;
-    int after_end;
-    short *end_ptr;
+    Acmd *cmd = cmdList;
+    short *updatedPtr;
+    int beforeEnd;
+    int afterEnd;
+    short *endPtr;
 
-    end_ptr = r->base + r->length;
-    if (curr_ptr < r->base) {
-        curr_ptr += r->length;
+    endPtr = fx->base + fx->length;
+    if (currPtr < fx->base) {
+        currPtr += fx->length;
     }
-    updated_ptr = curr_ptr + count;
-    if (updated_ptr > end_ptr) {
-        before_end = end_ptr - curr_ptr;
-        after_end = updated_ptr - end_ptr;
+    updatedPtr = currPtr + count;
+    if (updatedPtr > endPtr) {
+        beforeEnd = endPtr - currPtr;
+        afterEnd = updatedPtr - endPtr;
 
-        aSetBuffer(ptr++, 0, buff, 0, before_end << 1);
-        aLoadBuffer(ptr++, func_800BEBC0(curr_ptr));
-        aSetBuffer(ptr++, 0, buff + (before_end << 1), 0, after_end << 1);
-        aLoadBuffer(ptr++, func_800BEBC0(r->base));
+        aSetBuffer(cmd++, 0, dmemBuf, 0, beforeEnd << 1);
+        aLoadBuffer(cmd++, addressToPhysical(currPtr));
+        aSetBuffer(cmd++, 0, dmemBuf + (beforeEnd << 1), 0, afterEnd << 1);
+        aLoadBuffer(cmd++, addressToPhysical(fx->base));
     } else {
-        aSetBuffer(ptr++, 0, buff, 0, count << 1);
-        aLoadBuffer(ptr++, func_800BEBC0(curr_ptr));
+        aSetBuffer(cmd++, 0, dmemBuf, 0, count << 1);
+        aLoadBuffer(cmd++, addressToPhysical(currPtr));
     }
-    aSetBuffer(ptr++, 0, 0, 0, count << 1);
+    aSetBuffer(cmd++, 0, 0, 0, count << 1);
 
-    return ptr;
+    return cmd;
 }
 
-Acmd *func_800CD020(ALFx *r, short *curr_ptr, int buff, int count, Acmd *p)
+/* Emits commands to save count samples from DMEM into the circular delay buffer. */
+Acmd *audioEffectSaveBuffer(ALFx *fx, short *currPtr, int dmemBuf, int count, Acmd *cmdList)
 {
-    Acmd *ptr = p;
-    short *updated_ptr;
-    int before_end;
-    int after_end;
-    short *end_ptr;
+    Acmd *cmd = cmdList;
+    short *updatedPtr;
+    int beforeEnd;
+    int afterEnd;
+    short *endPtr;
 
-    end_ptr = r->base + r->length;
-    if (curr_ptr < r->base) {
-        curr_ptr += r->length;
+    endPtr = fx->base + fx->length;
+    if (currPtr < fx->base) {
+        currPtr += fx->length;
     }
-    updated_ptr = curr_ptr + count;
-    if (updated_ptr > end_ptr) {
-        before_end = end_ptr - curr_ptr;
-        after_end = updated_ptr - end_ptr;
+    updatedPtr = currPtr + count;
+    if (updatedPtr > endPtr) {
+        beforeEnd = endPtr - currPtr;
+        afterEnd = updatedPtr - endPtr;
 
-        aSetBuffer(ptr++, 0, 0, buff, before_end << 1);
-        aSaveBuffer(ptr++, func_800BEBC0(curr_ptr));
-        aSetBuffer(ptr++, 0, 0, buff + (before_end << 1), after_end << 1);
-        aSaveBuffer(ptr++, func_800BEBC0(r->base));
-        aSetBuffer(ptr++, 0, 0, 0, count << 1);
+        aSetBuffer(cmd++, 0, 0, dmemBuf, beforeEnd << 1);
+        aSaveBuffer(cmd++, addressToPhysical(currPtr));
+        aSetBuffer(cmd++, 0, 0, dmemBuf + (beforeEnd << 1), afterEnd << 1);
+        aSaveBuffer(cmd++, addressToPhysical(fx->base));
+        aSetBuffer(cmd++, 0, 0, 0, count << 1);
     } else {
-        aSetBuffer(ptr++, 0, 0, buff, count << 1);
-        aSaveBuffer(ptr++, func_800BEBC0(curr_ptr));
+        aSetBuffer(cmd++, 0, 0, dmemBuf, count << 1);
+        aSaveBuffer(cmd++, addressToPhysical(currPtr));
     }
 
-    return ptr;
+    return cmd;
 }
 
-Acmd *func_800CCF68(ALLowPass *lp, int buff, int count, Acmd *p)
+/* Emits RSP commands to run a one-pole low-pass filter on an effect buffer. */
+Acmd *audioEffectApplyLowPass(ALLowPass *lowPass, int dmemBuf, int count, Acmd *cmdList)
 {
-    Acmd *ptr = p;
+    Acmd *cmd = cmdList;
 
-    aSetBuffer(ptr++, 0, buff, buff, count << 1);
-    aLoadADPCM(ptr++, 32, func_800BEBC0(lp->fcvec.fccoef));
-    aPoleFilter(ptr++, lp->first, lp->fgain, func_800BEBC0(lp->fstate));
-    lp->first = 0;
+    aSetBuffer(cmd++, 0, dmemBuf, dmemBuf, count << 1);
+    aLoadADPCM(cmd++, LOWPASS_COEF_BYTES, addressToPhysical(lowPass->fcvec.fccoef));
+    aPoleFilter(cmd++, lowPass->first, lowPass->fgain, addressToPhysical(lowPass->fstate));
+    lowPass->first = A_CONTINUE;
 
-    return ptr;
+    return cmd;
 }
 
-float func_800CCEC0(ALDelay *d, int count)
+/* Advances a delay section triangle modulator over count samples and returns its scaled offset. */
+float audioEffectModulate(ALDelay *delay, int count)
 {
-    float val;
+    float phase;
 
-    d->rsval += d->rsinc * count;
-    d->rsval = (d->rsval > 2.0) ? d->rsval - 4.0 : d->rsval;
-    val = d->rsval;
-    if (val < 0.0f) {
-        val = -val;
+    delay->rsval += delay->rsinc * count;
+    delay->rsval = (delay->rsval > 2.0) ? delay->rsval - 4.0 : delay->rsval;
+    phase = delay->rsval;
+    if (phase < 0.0f) {
+        phase = -phase;
     }
-    val -= 1.0;
-    return d->rsgain * val;
+    phase -= 1.0;
+    return delay->rsgain * phase;
 }

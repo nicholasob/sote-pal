@@ -7,7 +7,7 @@
 #define LOW_BITS(address) ((unsigned int)(address) & (WORD_SIZE - 1))
 
 /* Sets memory to zero. Nothing happens if the size is zero or negative. */
-void func_800C9A80(void *memory, int size)
+void memoryZero(void *memory, int size)
 {
     register char *next = memory;
     register char *end;
@@ -60,7 +60,7 @@ void func_800C9A80(void *memory, int size)
  * numbers, as in the original. Each block is read completely before it is
  * written, and the words follow the direction of the copy.
  */
-void *func_800C9B30(const void *source, void *dest, int size)
+void *memoryCopy(const void *source, void *dest, int size)
 {
     register const signed char *from = source;
     register signed char *to = dest;
@@ -76,6 +76,7 @@ void *func_800C9B30(const void *source, void *dest, int size)
         /* The start of the destination lies in the source, so begin at the end. */
         from += size;
         to += size;
+        /* Matching alignment lets both end pointers reach a word boundary together. */
         if (size >= 4 * WORD_SIZE && LOW_BITS(from) == LOW_BITS(to)) {
             register const int *in;
             register int *out;
@@ -99,6 +100,7 @@ void *func_800C9B30(const void *source, void *dest, int size)
             }
             in = (const int *)from;
             out = (int *)to;
+            /* Read each block before writing it over any overlapping source bytes. */
             while (size >= 8 * WORD_SIZE) {
                 w7 = in[-1];
                 w6 = in[-2];
@@ -140,11 +142,13 @@ void *func_800C9B30(const void *source, void *dest, int size)
             from = (const signed char *)in;
             to = (signed char *)out;
         }
+        /* Short copies and mismatched alignments also use this byte loop. */
         end = from - size;
         while (from != end) {
             *--to = *--from;
         }
     } else {
+        /* Forward copies can safely start at the low addresses. */
         if (size >= 4 * WORD_SIZE && LOW_BITS(from) == LOW_BITS(to)) {
             register const int *in;
             register int *out;
@@ -168,6 +172,7 @@ void *func_800C9B30(const void *source, void *dest, int size)
             }
             in = (const int *)from;
             out = (int *)to;
+            /* Copy full blocks first, then any remaining words. */
             while (size >= 8 * WORD_SIZE) {
                 w0 = in[0];
                 w1 = in[1];

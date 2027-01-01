@@ -54,6 +54,8 @@ streams use.
 
 ## Which bytes count
 
+**These notes use address forms.** Look up `func_XXXXXXXX` in `docs/items.tsv` and `D_XXXXXXXX` in `docs/variables.tsv` for the names in the source.
+
 **`docs/items.tsv` is the only source of function boundaries.** The range is `[vram, vram + size)`. IDs remain the same when a C symbol changes. The exports and Ghidra ranges follow this table. Corrections need evidence at the affected addresses.
 
 The initial table has seven loader routines from `0x80000450` through the delay slot at `0x80001264`. Their starts follow entry points and call targets in the loader. There are 1,172 main-image candidates. The last routine starts at `0x800CEDD0` and returns at `0x800CEE4C`, with a delay slot at `0x800CEE50`. Inspect the last lines of the corresponding assembly exports. At `0x800CEE60` the words include a jump outside the CPU image. **guess:** this begins RSP microcode.
@@ -83,18 +85,18 @@ The [compiler profiles](../README.md) are selected once per indexed file before 
 | Unit | Evidence from the two builds |
 |---|---|
 | `src/os/queue.c` | `0x800BE940` forms the same address twice. IDO at `-O1` produces the original 44 bytes. At `-O2` the common address is computed once and the result is 36 bytes. |
-| `src/os/video.c` | The three functions match at `-O1`. At `-O2` each loses one word. See the stack slots in `func_800C3520.s` and `func_800C3560.s`. |
+| `src/os/vi_swap_buffer.c` | The three functions match at `-O1`. At `-O2` each loses one word. See the stack slots in `func_800C3520.s` and `func_800C3560.s`. |
 | `src/os/events.c` | 104 bytes match at `-O1`. At `-O2` IDO emits 84 bytes. See the local pointer stored at `0x800C0984`. |
-| `src/os/access.c` | Both optimization levels reproduce all six functions. The paired groups start at `0x800CA810` and `0x800CB110`. Each creates a one-element message queue. |
+| `src/os/si_access.c` | Both optimization levels reproduce all six functions. The paired groups start at `0x800CA810` and `0x800CB110`. Each creates a one-element message queue. |
 | `src/audio/heap.c`, `globals.c`, `heap_init.c` | Six exact matches at `-O2`. All six differ at `-O1`. `func_800BE880` and `func_800BE8B0` remove and insert doubly linked nodes. |
 
 Use `python tools/check.py --show func_800BE940` or the other IDs to inspect the selected builds. For comparison, compile the same translation unit under `build/` with each set of flags and examine its ELF symbols and text. Do not select the better of two outputs during checking.
 
-The loader recovered in `src/boot.c` and `src/boot_main.c` benefits from putting the two initializers of the shift loop in a single `for` statement (`0x80000948`), scoping the refill byte inside the macro (`0x80000EE8`), and forming the source address in a single expression (`0x800010D8`). The direct call list also shows a caller of `decodeMain` at `func_8001B2E8+0x5C`.
+The loader recovered in `src/boot.c` and `src/boot_main.c` benefits from putting the two initializers of the shift loop in a single `for` statement (`0x80000948`), scoping the refill byte inside the macro (`0x80000EE8`), and forming the source address in a single expression (`0x800010D8`). The direct call list also shows a caller of `decodeHuffmanLzss` at `func_8001B2E8+0x5C`.
 
 * `python tools/check.py --show vec2Length` shows a NOP at `0x8000EEAC` between two single-precision multiplies. Removing `-Wab,-r4300_mul` in the initial comparison produced 48 bytes instead of 52.
 * `python tools/check.py --show vec3Cross` shows 136 bytes. Using arrays for the temporary vector in `src/geometry.c` preserved the stack accesses. A struct version promoted components and emitted 116 bytes.
-* `python tools/check.py --show sqrtf` shows the two instructions obtained by declaring `sqrtf` intrinsic in `src/main/800BE510.c`.
+* `python tools/check.py --show sqrtf` shows the two instructions obtained by declaring `sqrtf` intrinsic in `src/math/sqrt.c`.
 * `docs/sections.tsv` records the literal ranges. The first loads in `func_8000EA00.s` use `0x800F0000 - 0x5EC0` and `0x800F0000 - 0x5EB8`. The first load in `func_8000EECC.s` after JAL uses `0x800F0000 - 0x5E50`. The signed low half matters when resolving HI16 and LO16. The checker validates the bytes of mapped literals referenced by each function.
 * Indexed calls resolve through the symbol column or address IDs. An undefined `D_80xxxxxx` data symbol gives an address in the supported RAM range. A declaration alone cannot prove the object's type or contents. The compiler's instruction order, registers, delay slots and function sizes all count. Unsupported relocations leave an item open.
 * IDO can omit a static function from the ELF symbol table. The checker uses each file descriptor in `.mdebug`, including for declarations in headers. See `tests/static_call.c` for a nonzero section offset and `tests/header_call.c` for a second file descriptor. IDO can discard an unused static body and emit an empty return. A reference from unmapped data or an extra function cannot verify an empty helper. See `tests/dead_static.c`, `tests/static_pointer.c` and `tests/unused_holder.c`.
@@ -146,14 +148,14 @@ python -c "import csv; a=list(csv.DictReader(open('docs/switches.tsv'),delimiter
 ## Shared records used during play
 
 * `func_80006618.s` reads the bank endpoints at `0x80001280` and `0x80001284` and passes the word at `0x80001288` to `func_800BFB64` at `0x800066AC`. These words follow the main segment endpoints. `src/boot.h` holds this known prefix. Inspect the header with `python -c "import struct; print(struct.unpack_from('>4sHH5I',open('build/pal.bin','rb').read(),0x1270-0x400))"`.
-* `func_800070A8.s` tests a word at offset eight in the requests at `0x801125A8`. `func_80006898.s` uses the same word at `0x800068E4` when deciding to fade a request. Its second channel array begins at `0x801124A8`. **guess:** this is a continuous sound refreshed by subsequent requests. IDO emits a leading double `0.01` in `src/sound_request.c` even though the first retained reference uses the second copy at `0x800E9FD8`.
+* `func_800070A8.s` tests a word at offset eight in the requests at `0x801125A8`. `func_80006898.s` uses the same word at `0x800068E4` when deciding to fade a request. Its second channel array begins at `0x801124A8`. **guess:** this is a continuous sound refreshed by subsequent requests. IDO emits a leading double `0.01` in `src/sound_play.c` even though the first retained reference uses the second copy at `0x800E9FD8`.
 * `func_80018EFC.s` scans the child array at `+0xBC` with a bound of `0x7F` and writes the next null pointer at `+0xC0` using the same index. `func_80019108.s` returns a pointer from `+0xBC`. The 128-entry declaration in `src/area.h` accounts for the terminator. `func_80019038.s` uses byte keys at `+0x18` and pointers at `+0x38`.
 * Both direct callers of `func_8000C820` supply a position. The call at 0x8000C834 passes both the area and position through to `func_800BDE98`. At 0x800BDED8 that routine tests the area, then reads X and Y from the position at 0x800BDEE0 and 0x800BDEFC. Only the area needs to survive the call, hence the single save at 0x8000C838. In `func_800BD9B0` the loads at 0x800BD9C4 and 0x800BD9CC and stores at 0x800BDA5C and 0x800BDA6C establish a pair of writable signed halfwords. Also note the read of an uninitialized local at 0x8000C650 in `func_8000C570`.
 
 ## Level startup and controller input
 
 * `docs/addresses.tsv` lists the instruction pair that supplies each absolute address. Nine addresses fall in the first 4 MiB of cached RAM and five fall outside it. At 0x800198E8 and 0x800198F8 the words form `0x007E75D0`. At 0x80019908 and 0x80019918 they form `0x007BD4E0`. `python tools/check.py 800197D8` checks all 448 bytes of the caller. The pairs for the other three bases outside that RAM range occur in `func_80019CF0.s`, `func_8001A0CC.s` and `func_8001A20C.s`. **guess:** these are segment origins used by the original linker.
-* The four stores at 0x80019668..0x80019674 in `func_80019664.s` require no local variables. An empty variadic function matches all 28 bytes. `func_8001C2F0.s` reads the word at 0x800D5C1C at 0x8001C330 and rewrites it at 0x8001C3A4. The file-local mapping in `src/screen_size.c` reproduces both instructions. The counter at 0x800DDE70 in `src/actor_effect.c` has loads at 0x800288AC and 0x80028960.
+* The four stores at 0x80019668..0x80019674 in `func_80019664.s` require no local variables. An empty variadic function matches all 28 bytes. `func_8001C2F0.s` reads the word at 0x800D5C1C at 0x8001C330 and rewrites it at 0x8001C3A4. The file-local mapping in `src/screen_size.c` reproduces both instructions. The counter at 0x800DDE70 in `src/asteroid.c` has loads at 0x800288AC and 0x80028960.
 * `func_800145D4.s` expands a controller mask into 16 bytes at offset four of 0x80114668. The signed stick coordinates occupy the first two halfwords and the mask is also stored at +0x14. The no-controller branch clears another pair of coordinates at +0x18 and +0x1A. It reads a byte at 0x80114908 at 0x80014724 and writes it back at 0x80014778. IDO emits a 16-byte BSS section for that static byte, including alignment. Its surrounding padding is unproven. `func_80017B50.s` reads +5 and +0x11, both in the first record. These select mask bits 1 and 13.
 * `python tools/check.py --controls` runs the compiled reader, controller command packers, reply parsers, access locks and message queues with simulated serial transfers and interrupt masking. `tests/controller.py` checks all single-bit masks, signed stick limits, controller selection, holding the previous state on read error, and the alternating input with no controller. Timing, contention and physical devices are outside the test.
 * The stride in `func_80020080.s` is 0x11C80. `src/terrain.h` accounts for it with a 0x20-byte header and a 260 by 70 array of floats. The terrain count and pointer come from +0x1C and +0x20 of the loaded state in `func_800199E4.s`. In `func_80009A18.s` the frame is 0x50 bytes. Naming the inverse length, pitch and two double comparison limits reproduces the layout in `src/camera.c`. The source variable names and declaration order are guesses.
@@ -182,13 +184,13 @@ python -c "import csv; a=list(csv.DictReader(open('docs/switches.tsv'),delimiter
 
 * `python tools/check.py 800C8600 800C8E2C 800CDB50 800CDE50 800CE450 800CE530` checks the six formatting routines at `-O1 -mips2`. At `-O2` the integer conversion shrinks from 768 to 664 bytes, and the 224-byte function at 0x800CE450 shrinks to 184. The strings at 0x800E9DE0 and 0x800E9E04 are the two formatting pads. The digit alphabets start at 0x800E9EE0 and 0x800E9EF4. The checker verifies both sections and the 52 switch entries at 0x800EF0C4.
 * The unsigned remainder at 0x800C03FC uses `ddivu` and `mfhi` at 0x800C0414 and 0x800C0424. IDO emits `__ull_rem` for unsigned long long remainder in `src/libc/print_int.c`.
-* In `src/os/pi.c` the IDO object reports a size of five for `D_800E91E0`. Stores access six consecutive words through +0x14 in `func_800C1A20`. The checker therefore bounds relocated offsets by the mapped section. `tests/relocations.py` checks the carry at a low half of 0x8000 and the full contents of a one-based table. `tests/inline_helpers.py` exercises inlining with K&R declarations, typedefs, a struct return, a local static and a header definition.
+* In `src/os/pi_manager.c` the IDO object reports a size of five for `D_800E91E0`. Stores access six consecutive words through +0x14 in `func_800C1A20`. The checker therefore bounds relocated offsets by the mapped section. `tests/relocations.py` checks the carry at a low half of 0x8000 and the full contents of a one-based table. `tests/inline_helpers.py` exercises inlining with K&R declarations, typedefs, a struct return, a local static and a header definition.
 
 ## Navigation, actors and the system clock
 
 * `python tools/check.py 8003DB00 80040018 80049B5C 800324B0 8003284C 8003404C` compares the heading, waypoint, height and shot calculations. Local variable choices are guesses. The output rows in `func_8003DB00` and the lower and upper bounds in `func_80049B5C` can be named without changing the instructions. IDO still reserves stack space for those values. In `func_8003284C` the low angle and range are saved at stack offsets 0x48 and 0x44 and reused for the second random turn (0x800328E8 through 0x80032930).
 * `func_80035214` loads a pointer at offset 0x60 and its area at another 0x60 (0x80035284 and 0x80035288). `func_80035910` follows both pointers at 0x80035984 and 0x8003598C and advances 0x110 bytes at 0x800359B4. Both functions and `func_80034B7C` use the same `Block` layout.
-* `src/os/initialize.c` defines the counter rate. Its initial value at 0x800E90F0 is 62,500,000 and the two pairs of stores at 0x800C0844 and 0x800C0890 use one upper half per pair. `src/os/timer.h` declares this variable for the timer and scheduler conversions.
+* `src/os/system_init.c` defines the counter rate. Its initial value at 0x800E90F0 is 62,500,000 and the two pairs of stores at 0x800C0844 and 0x800C0890 use one upper half per pair. `src/os/timer.h` declares this variable for the timer and scheduler conversions.
 
 * The branches at 0x80051D00 and 0x80051D0C distinguish `load` (0x6C6F6164) from `slav` (0x736C6176). The former calls `func_80049DC4` and the latter calls `func_80049B5C`.
 * In `func_80054070` the address pair at 0x80054074 and 0x8005408C points to three floats at 0x800DF840. `python tools/check.py 80054070` checks the initializer as well as the instructions.
@@ -213,22 +215,22 @@ python -c "import csv; a=list(csv.DictReader(open('docs/switches.tsv'),delimiter
 ## Bosses, turrets and scenery
 
 * At 0x8004677C the boss initialization writes 100.0f to the first health value at +0x4E0. The part pointers start at +0x514 (0x8005318C). Indices 6, 7 and 8 are loaded at 0x8004B304, 0x8004B34C and 0x8004A290. The step and time of the next shot are reset at 0x800538BC and 0x800538CC. **guess:** these fields in `src/boss.h` describe a common record for all six kinds.
-* Mapping the vector at 0x8018EB28 in `src/navigation.c` makes the loads at 0x8004AF30 and 0x8004AF34 share one high half. The stores at 0x8004E284 and 0x8004E28C do the same for the camera. The 0.04f load at 0x8004F9A0 uses 0x800EC09C, immediately following the constants for the preceding attack.
+* Mapping the vector at 0x8018EB28 in `src/boss.c` makes the loads at 0x8004AF30 and 0x8004AF34 share one high half. The stores at 0x8004E284 and 0x8004E28C do the same for the camera. The 0.04f load at 0x8004F9A0 uses 0x800EC09C, immediately following the constants for the preceding attack.
 * The waypoint search takes its work arrays at 0x8018EB70 and 0x8018F278. The space between them is exactly 150 records of type `Step` from `src/waypoint.h`. The second array, `Nearest`, occupies 64 bytes up to the camera pointer at 0x8018F2B8. This array length and the grouping of the translation unit are guesses. The load at 0x8004F960 and stores at 0x8004F99C and 0x8004F9AC use the initially zero float at 0x800DF81C. Check the combined layout with `python tools/check.py 8004BAFC 8004CDC0 8004E2DC 8004F084 8004F858`.
 * The turret checks the result of `func_8007ED74` at 0x8005AE24. Its callee reads a signed halfword at 0x8007EF84 and returns 1 at 0x8007F394. `python tools/check.py 80059F40 8005B148` also checks 60 initialized bytes starting at 0x800DFA20. The initial height at 0x800DFA34 is -30.0f.
-* `src/prop.h` separates the flags of the actor (+6) from the prop flags (+0x68). Compare `func_8005B684` and `func_8000C820`. The level step code and its message handler share the dolly layout in `src/level_events.h`. The calls at offsets 0x4C and 0xB8 in `func_80061704` both reach `func_8005FEE8`.
+* `src/prop.h` separates the flags of the actor (+6) from the prop flags (+0x68). Compare `func_8005B684` and `func_8000C820`. The level step code and its message handler share the dolly layout in `src/dolly.h`. The calls at offsets 0x4C and 0xB8 in `func_80061704` both reach `func_8005FEE8`.
 
 ## Save files and literal ordering
 
-* The four pointers at 0x800D4004 point to default names 16 bytes apart, starting at 0x800EA498. IDO emits four `R_MIPS_32` relocations from `.data` to `.rodata` for the initializer in `src/savegame.c`. The name lookup in `func_80013F84` leads to the formatting call at 0x8001400C. The two 0.02 doubles in `func_80013C88` start at 0x800EA650. The intervening strings belong to `func_800147C4`. See the mapped ranges in `docs/sections.tsv` and the split-pool example in `tests/pools.py`.
+* The four pointers at 0x800D4004 point to default names 16 bytes apart, starting at 0x800EA498. IDO emits four `R_MIPS_32` relocations from `.data` to `.rodata` for the initializer in `src/save_and_input.c`. The name lookup in `func_80013F84` leads to the formatting call at 0x8001400C. The two 0.02 doubles in `func_80013C88` start at 0x800EA650. The intervening strings belong to `func_800147C4`. See the mapped ranges in `docs/sections.tsv` and the split-pool example in `tests/pools.py`.
 * `python tools/check.py --controls` runs `tests/saves.py`. The active 512-byte record is at 0x8018D2C8, the last saved copy at 0x80114708. The first slot starts at +6, each slot spans 0x7A bytes. With only slot 3's inverse check byte damaged, the rebuilt load reads 64 blocks of eight bytes and rewrites blocks 46 and 47. The test simulates the SI transfers, timer, queue receives, lock, hardware counter and audio status. The four default option bytes 1, 1, 0, 0 at 0x800D3FC4 come from the compiled save unit.
 * At 0x8007F348 through 0x8007F350 the missile routine loads a halfword at +6, compares it to zero and masks the Boolean result with 4. The condition in `src/missile.c` keeps that order.
 
 ## Player movement and camera
 
-* `func_8006A494` uses two static floats in `src/human_update.c`. The references at 0x8006A7D0 and 0x8006A4F8 resolve to 0x800E28A4 and 0x800E28A8. Both start at zero. `python tools/check.py 8006A494` checks the eight bytes and the 1,528 bytes of code.
-* `func_80069F98` may write through its second argument. At 0x8006A06C it reloads that pointer as the destination of `vec3Copy` at 0x8006A070. The definition and boss movement caller share the declaration in `src/flight_path.h`.
-* In `src/navigation.c` the two bounds in `func_8003DB00` and `func_8003E990` are followed by the steering constants and two jump tables in `func_8003EDD0`. The last literal word is at 0x800EBBB8. The next table starts at 0x800EBBBC and belongs to `func_80040478`. That function also references four copies of the same string at 0x800EBAD0, 0x800EBAD8, 0x800EBAE0 and 0x800EBAE8. See the ADDIU instructions at 0x80040F28, 0x80042F08, 0x80045424 and 0x80046380. **guess:** these routines formed one translation unit.
+* `func_8006A494` uses two static floats in `src/human.c`. The references at 0x8006A7D0 and 0x8006A4F8 resolve to 0x800E28A4 and 0x800E28A8. Both start at zero. `python tools/check.py 8006A494` checks the eight bytes and the 1,528 bytes of code.
+* `func_80069F98` may write through its second argument. At 0x8006A06C it reloads that pointer as the destination of `vec3Copy` at 0x8006A070. The definition and boss movement caller share the declaration in `src/human_camera.h`.
+* In `src/boss.c` the two bounds in `func_8003DB00` and `func_8003E990` are followed by the steering constants and two jump tables in `func_8003EDD0`. The last literal word is at 0x800EBBB8. The next table starts at 0x800EBBBC and belongs to `func_80040478`. That function also references four copies of the same string at 0x800EBAD0, 0x800EBAD8, 0x800EBAE0 and 0x800EBAE8. See the ADDIU instructions at 0x80040F28, 0x80042F08, 0x80045424 and 0x80046380. **guess:** these routines formed one translation unit.
 
 ## Wide arithmetic, camera flags and particle effects
 
@@ -241,21 +243,21 @@ python -c "import csv; a=list(csv.DictReader(open('docs/switches.tsv'),delimiter
 
 * `python tools/check.py --rebuild` links accepted C and MIPS code with data verified during relocation. `tools/rebuild.py` takes compiled results and section mappings. It has no cartridge input. Identical overlapping literal reads contribute their common bytes once. `tests/linked.py` checks that an open function between two matches produces a gap, detects conflicting bytes and tests all ten integer helpers.
 * Named objects in the rebuild come from IDO's symbol table and the private definitions in `.mdebug`. The latter include function-local statics. For example, renaming every `D_800DE0B4` in a draft of `src/bike.c` to `D_800DE0B0` preserves both functions and all their data bytes. The name now contradicts its mapped address. `tests/controls.py` requires the checker to reject it.
-* The private `coefficients` definitions at `0x800EEE40` in `src/math/cosine.c` and `0x800EEE90` in `src/math/sine.c` stay separate under their respective `STT_FILE` symbols. The four arrays at `0x800DE5CC`, `0x800DE730`, `0x800DF1B8` and `0x800DF4E8` in `src/navigation.c` occupy 144, 288, 540 and 432 bytes. In each case IDO understates the length by 31 bytes. `tools/ido_storage.py` measures the full initializers from the compiler listing before the rebuild uses these sizes.
+* The private `coefficients` definitions at `0x800EEE40` in `src/math/cosine.c` and `0x800EEE90` in `src/math/sine.c` stay separate under their respective `STT_FILE` symbols. The four arrays at `0x800DE5CC`, `0x800DE730`, `0x800DF1B8` and `0x800DF4E8` in `src/boss.c` occupy 144, 288, 540 and 432 bytes. In each case IDO understates the length by 31 bytes. `tools/ido_storage.py` measures the full initializers from the compiler listing before the rebuild uses these sizes.
 * Only accepted functions carry their file's verified storage into the rebuild. `tests/linked.py` checks private name reuse and rejects damaged addresses, sizes, bindings, section indices, local symbol counts and BSS layouts. A BSS section describes a range of uninitialized RAM. It has no program header, initialized bytes or contribution to the matched CPU total.
 * The save test reads the segments of an ELF built from the C routines it uses. It runs the actual 20 ms wait, `func_80013424` and the clock conversion with the counter advancing 312,500 cycles per read. The first wait leaves 25,000 microseconds at 0x800D3EB0 and 2,187,500 ticks at 0x80190060. This uses Unicorn 2.1.4's generic MIPS64 core with 64-bit floating point registers. Its R4000 profile raised a processor exception at `cvt.s.l` (0x800C34EC) during testing. The test makes no hardware timing claim.
 
 ## Aiming, train guns and the player
 
-* The addresses passed to the matrix row reader at 0x80082344 and 0x8008235C are stack offsets 0x3C and 0x24. The gun uses the same offsets at 0x800858B0 and 0x800858C4. The probe also computes a start point at 0x30 (0x80082360 and 0x80082390). The shared layout in `src/robot.h` is a reconstruction.
+* The addresses passed to the matrix row reader at 0x80082344 and 0x8008235C are stack offsets 0x3C and 0x24. The gun uses the same offsets at 0x800858B0 and 0x800858C4. The probe also computes a start point at 0x30 (0x80082360 and 0x80082390). The shared layout in `src/aim_work.h` is a reconstruction.
 * `python tools/check.py 800A3F80 800A43A8 800A45CC` checks the train gun literals. A zero word at 0x800EE28C separates the earlier 108 bytes at 0x800EE220 from the 96 bytes at 0x800EE290. The separate compilation unit reproduces these offsets.
-* The halfword at 0x800E28AC is read and written at 0x8006D38C and 0x8006D39C. The next two words are floats, stored at 0x8006DAE4 and loaded at 0x8006DC78 respectively. See `src/human_update.c`.
+* The halfword at 0x800E28AC is read and written at 0x8006D38C and 0x8006D39C. The next two words are floats, stored at 0x8006DAE4 and loaded at 0x8006DC78 respectively. See `src/human.c`.
 * The only direct caller of `func_8000D778` stores 3 at stack offset 0x10 at 0x8007966C, calls at 0x80079678 and clears the fourth argument in the delay slot. The function ignores the fifth argument and saves the fourth without reading it back. See `build/export/asm/func_8007596C.s` and `build/export/asm/func_8000D778.s`.
 
 ## PAL timers and literal order
 
-* In `src/human_update.c`, the held view button updates two floats. The loads at 0x800724D4 and 0x800724E4 use 0x800E28D8 and 0x800E28DC. On release the stores at 0x800726A8 and 0x800726B0 reset both.
-* Two equal doubles can have separate register lifetimes in IDO. At 0x80072928 and 0x80072948 the PAL code loads 0.1 at 0x800ECE20 and 0x800ECE28, then loads 18.2f at 0x800ECE30. In a draft of `src/human_update.c`, changing the three durations spelled `0.10` to `0.1` moves 18.2f ahead of both doubles. That also shifts the last two floats past their mapped range. Test with `python tools/check.py --draft FILE 80073888`. The original source spelling remains a guess.
+* In `src/human.c`, the held view button updates two floats. The loads at 0x800724D4 and 0x800724E4 use 0x800E28D8 and 0x800E28DC. On release the stores at 0x800726A8 and 0x800726B0 reset both.
+* Two equal doubles can have separate register lifetimes in IDO. At 0x80072928 and 0x80072948 the PAL code loads 0.1 at 0x800ECE20 and 0x800ECE28, then loads 18.2f at 0x800ECE30. In a draft of `src/human.c`, changing the three durations spelled `0.10` to `0.1` moves 18.2f ahead of both doubles. That also shifts the last two floats past their mapped range. Test with `python tools/check.py --draft FILE 80073888`. The original source spelling remains a guess.
 * The ship control function reads a byte at 0x800E3018 at 0x80097EFC and 0x80098184. The delay slots at 0x80097F14 and 0x8009819C store the incremented byte. The branch tests the previous low bit. The two firing paths share one counter.
 * `python tools/check.py 800147C4` checks three switch tables within the debug menu's literals. The rotation and scale operations at 0x80014E88 and 0x80014EB0 pass stack offsets 0x13C and 0xBC. A 64-byte interval between the two matrices has no observed access.
 
@@ -287,7 +289,7 @@ python -c "import csv; a=list(csv.DictReader(open('docs/switches.tsv'),delimiter
 ## Values across calls
 
 * The stores and loads at 0x800C63C8 and 0x800C63E0 keep the shortened DMA size at 0x48 in the frame. Updating `nbytes` in place in `src/audio/load_filter.c` keeps that slot. Keeping the original and a separate difference gave different registers.
-* In `src/audio/effects.c` the old and new offsets use 0x94 (0x800C750C, 0x800C7528), and their difference goes to 0x60 (0x800C7520, 0x800C7664). Saving the old value before replacing the current offset reproduces all three accesses. Check both cases with `python tools/check.py 800C6114 800C749C`.
+* In `src/audio/envelope_mixer.c` the old and new offsets use 0x94 (0x800C750C, 0x800C7528), and their difference goes to 0x60 (0x800C7520, 0x800C7664). Saving the old value before replacing the current offset reproduces all three accesses. Check both cases with `python tools/check.py 800C6114 800C749C`.
 
 ## Player records and train actions
 
@@ -303,7 +305,7 @@ python -c "import csv; a=list(csv.DictReader(open('docs/switches.tsv'),delimiter
 
 ## Trooper motion and trace distances
 
-* The three floats of the room center start at 0x800E7368. The loads at 0x800B545C and 0x800B5460 share a high half. The load at 0x800B5468 uses a new one. The 2,060 initialized bytes at 0x800E7320 in `src/troop_motion.c` agree with the image. The source boundary and the meaning of the first short are guesses.
+* The three floats of the room center start at 0x800E7368. The loads at 0x800B545C and 0x800B5460 share a high half. The load at 0x800B5468 uses a new one. The 2,060 initialized bytes at 0x800E7320 in `src/trooper.c` agree with the image. The source boundary and the meaning of the first short are guesses.
 * In `func_80065738` the distance of an intersection in local coordinates and the scaled distance serve different comparisons. Keeping separate names for those results, the other candidate distances and the node pointers reproduces the 0x180-byte frame. See `python tools/check.py 80065738`. The match does not establish the original local declarations.
 
 ## Checking private storage
@@ -357,18 +359,18 @@ python -c "import csv; a=list(csv.DictReader(open('docs/switches.tsv'),delimiter
 * `func_800A4B40` calls `func_800A4CDC`. The latter starts off a 16-byte boundary and ends at 0x800A50C4. The next entry follows 12 zero bytes at 0x800A50D0. **guess:** all seven gun functions belong together. A cut at 0x800A4B40 also fits. `python tools/check.py --link` places `chaser.c`, `train.c` and `train_gun.c` together from 0x800A23E0 through 0x800A50CF.
 * `rail_hud.c` and `rail_player.c` come from one object. The string of `func_800A88D0` at 0x800EE314 precedes constants of `func_800A50D0` at 0x800EE324, and IDO writes all strings of a file in front of its numbers. **guess:** the division at 0x800A6B60. There each file has one range of strings and one of numbers, and the text comparison of `python tools/check.py --link` has all 32 functions in place. For this the empty `func_800A6B54` stands in `rail_hud.c`. As the first function of the second object it would begin at 0x800A6B60, 12 bytes late. A second object from 0x800A87F0 fits as well. At each of the other seven multiples of 16 where a function starts, one of the files would need two ranges of numbers.
 * A single C file for these 32 functions needs all variables defined in front of the first function, otherwise IDO puts `D_8018FFB8` first in BSS. Apart from the addresses of its constants the file then agrees with PAL. With only the strings in use, the float 0.3 of `func_800A50D0` falls 12 bytes before 0x800EE324 and every later number 8 bytes before its place. PAL has a string at 0x800EE318 that nothing refers to, and it stays out of the source. `docs/sections.tsv` allows one range of numbers for each file, so the single file cannot be mapped.
-* No instruction pair in the listed functions and no aligned word of the image refers to 0x80190018 through 0x8019002F. The BSS of `rail_player.c` ends at 0x80190018, which IDO rounds up to 0x80190020, and `troop_motion.c` starts at 0x80190030. The bytes between can belong to either file or to `train_troop.c`. Nothing is declared for them.
+* No instruction pair in the listed functions and no aligned word of the image refers to 0x80190018 through 0x8019002F. The BSS of `rail_player.c` ends at 0x80190018, which IDO rounds up to 0x80190020, and `trooper.c` starts at 0x80190030. The bytes between can belong to either file or to `train_trooper.c`. Nothing is declared for them.
 
 ## Trooper actions and shot settings
 
 * `func_80018D24` searches action lists by id until -1. The four pointers at 0x800E7108 and seven at 0x800E7A64 address lists of seven 36-byte records including this terminator. In the first table the lists are consecutive. In the second the indices in memory order are 0, 1, 3, 4, 5, 6, 2. In `func_800B1018`, the stores at offsets 0x10 in the third action of the lists starting at 0x800E747C, 0x800E7578 and 0x800E7674 set the rate.
-* The shot arrays end at 0x800E7168 and 0x800E7B0C. Both have the same following sequence of two integer -1 values and the floats 30 and -1. The two integers are unexplained. Both are mapped as pairs of integers. **guess:** this interpretation of their types. The lists of scene distances at 0x800E7B14, 0x800E7B1C and 0x800E7B24 start at 30, 60 and 200 respectively. Each ends with -1. `python tools/check.py --draft src/train_troop.c --draft src/troop_motion.c` checks both mapped ranges.
-* At 0x800AA64C the last rail vector starts at 0x800E6CF0 and spans three words. Alignment takes the next object to 0x800E6D00. The pointer at 0x800E7108 places the first action list at 0x800E6D18. The six words between those bounds encode 3.0, 2.0, 2.0, 0.5 and two zeros. **guess:** these are floats in `train_troop.c`, with the first four grouped together. No direct reader identifies the types. Four separate floats and two integers also matched all ten routines and the IDO link. The first four could instead end the preceding object if another zero word occupied 0x800E6CFC.
+* The shot arrays end at 0x800E7168 and 0x800E7B0C. Both have the same following sequence of two integer -1 values and the floats 30 and -1. The two integers are unexplained. Both are mapped as pairs of integers. **guess:** this interpretation of their types. The lists of scene distances at 0x800E7B14, 0x800E7B1C and 0x800E7B24 start at 30, 60 and 200 respectively. Each ends with -1. `python tools/check.py --draft src/train_trooper.c --draft src/trooper.c` checks both mapped ranges.
+* At 0x800AA64C the last rail vector starts at 0x800E6CF0 and spans three words. Alignment takes the next object to 0x800E6D00. The pointer at 0x800E7108 places the first action list at 0x800E6D18. The six words between those bounds encode 3.0, 2.0, 2.0, 0.5 and two zeros. **guess:** these are floats in `train_trooper.c`, with the first four grouped together. No direct reader identifies the types. Four separate floats and two integers also matched all ten routines and the IDO link. The first four could instead end the preceding object if another zero word occupied 0x800E6CFC.
 * `func_80004E28` stops at a zero target key. The nine firing times at 0x800E2BB0 and 0x800E2C10 precede target lists at 0x800E2BD4 and 0x800E2C34. The last three zero words of each list have no known use. Their grouping with the lists is a guess. `func_800823B4` copies a zero vector at 0x800E2BF4. The distances at 0x800E2C00 are 200 and -1, also found at 0x800E324C in `tie_flight.c`. See `func_800BA5C8` for the negative terminator.
 
 ## Player and effect tables
 
-* `python tools/check.py --draft src/human_update.c` verifies 1,520 bytes from 0x800E22BC up to 0x800E28AC. The 29 actions starting at 0x800E2394 include the end marker. The state at 0x800E27A8 points to the first record twice. The late update alternates the next word between 15 and 16. The weapon records start at 0x800E27B8. The 30 hint addresses at 0x800E280C point to separate text, and `func_8007AC64` tests the hint index against 30. The HUD reads the positions at 0x800E2884 with x equal to 25 and y stepping down by 40 from 132.
+* `python tools/check.py --draft src/human.c` verifies 1,520 bytes from 0x800E22BC up to 0x800E28AC. The 29 actions starting at 0x800E2394 include the end marker. The state at 0x800E27A8 points to the first record twice. The late update alternates the next word between 15 and 16. The weapon records start at 0x800E27B8. The 30 hint addresses at 0x800E280C point to separate text, and `func_8007AC64` tests the hint index against 30. The HUD reads the positions at 0x800E2884 with x equal to 25 and y stepping down by 40 from 132.
 * `func_8000E054` in the overlay receives the pointer stored at 0x800DFA7C. The four timing tables used in `sequence.c` end in a duration of -1 and a null pointer. The first table has 11 rows including the terminator and the others have nine. The 12 bytes of playback state at 0x800DFA7C end the 40-byte mapping. The subsequent texts and timing tables remain outside it.
 * `python tools/check.py --draft src/particles.c` verifies 43 particle types of 60 bytes each from 0x800E17D0 and the gravity vector at 0x800E21E4. The velocity calculation in `func_8006699C` multiplies this vector by the frame duration. In entry 19, alpha is 1319.0 and flags are zero. **guess:** a missing initializer at offset 0x24 would explain that alignment of the fields.
 * In `func_8001F270`, an unsigned short intermediate for the edge color recovers the move at 0x8001F610. In `func_800BC260` the final entries of both display lists are inspected and cleared through two local pointers. `python tools/check.py 8001F270 800BC260` verifies both forms.
@@ -379,22 +381,22 @@ python -c "import csv; a=list(csv.DictReader(open('docs/switches.tsv'),delimiter
 * A split string prefix can end where the first numeric object starts. Object offsets, loads and relocation width distinguish a leading zero entry from double alignment. Arguments in general registers can use two consecutive word loads. MIPS I can use a pair of floating-point loads with the odd register first. The mixed-pool controls also corrupt a jump target in a separately placed numeric range.
 * Initialized pointers are compared after relocation. An external `D_XXXXXXXX` initializer must have a zero addend and point into initialized memory outside the unit's own mapped ranges. The rebuilt image includes the verified pointer. Its target needs a separate definition and comparison to contribute bytes.
 
-* A missing zero initializer can be hidden by section alignment. An earlier isolated object held only the six floats from 0x800E28B8 through 0x800E28CC. Removing the last definition left the same bytes after alignment. In the combined player object, removing it moves later definitions. `tests/relocations.py` checks that an external reference inside the unit's own data or BSS is refused. The timer at 0x80197CE0 uses 20 bytes, including the word at 0x80197CF0 read and written in `src/os/time.c`.
+* A missing zero initializer can be hidden by section alignment. An earlier isolated object held only the six floats from 0x800E28B8 through 0x800E28CC. Removing the last definition left the same bytes after alignment. In the combined player object, removing it moves later definitions. `tests/relocations.py` checks that an external reference inside the unit's own data or BSS is refused. The timer at 0x80197CE0 uses 20 bytes, including the word at 0x80197CF0 read and written in `src/os/timer.c`.
 
 ## Bosses, navigation and scene detail
 
-* The loads at 0x80048370 and 0x80048374 share the upper address of the vector at 0x8018EB28, as do the loads at 0x8004AF30 and 0x8004AF34. Compiling these routines with the definition in `navigation.c` reproduces both pairs. `python tools/check.py 80048060` now matches the complete frame. The 924 bytes at 0x800EBDA0 belong to the same constant pool as the boss updates. The smoke time at 0x800DF81C precedes the distance list 200, -1.
-* `python tools/check.py --draft src/navigation.c` checks 5,367 bytes starting at 0x800DE320. `func_8003EDD0` wraps the arm selection at 19 at 0x8003F260 and indexes 0x800DE6E0 at 0x8003F27C. Index 18 addresses 0x800DE728. `func_80040478` clears the float at this address at 0x80045568 and 0x800456E4. `func_8004F858` takes its address at 0x800516C0. The union in `navigation.c` models this shared word. The original source layout is unknown.
+* The loads at 0x80048370 and 0x80048374 share the upper address of the vector at 0x8018EB28, as do the loads at 0x8004AF30 and 0x8004AF34. Compiling these routines with the definition in `boss.c` reproduces both pairs. `python tools/check.py 80048060` now matches the complete frame. The 924 bytes at 0x800EBDA0 belong to the same constant pool as the boss updates. The smoke time at 0x800DF81C precedes the distance list 200, -1.
+* `python tools/check.py --draft src/boss.c` checks 5,367 bytes starting at 0x800DE320. `func_8003EDD0` wraps the arm selection at 19 at 0x8003F260 and indexes 0x800DE6E0 at 0x8003F27C. Index 18 addresses 0x800DE728. `func_80040478` clears the float at this address at 0x80045568 and 0x800456E4. `func_8004F858` takes its address at 0x800516C0. The union in `boss.c` models this shared word. The original source layout is unknown.
 * The positions at 0x800DE8C8 and links at 0x800DEB38 run up to the action records at 0x800DF1B8. The instruction at 0x800456C4 supplies 52 positions to the call at 0x800456C8. `func_800055D8` reads eight links per position and skips 9999. `tests/routecalls.py` checks all 110 directed links, the lengths and the choice of next hop. The synthetic cases include signed links and an isolated start.
 * `func_800BA5C8` stops at a negative distance. `tests/scene_detail.py` checks equality at the threshold, the children and nested-object flags, and the selector stored by `func_8001193C`. The TIE list at 0x800E324C is 200, -1. The speeder list at 0x800E2F74 is 120, 200, -1.
-* `parts.c` and `walker.c` have nine shot times, two gun matrices, a shot origin, an action list and distances 300, -1 ending at 0x800DFA20 and 0x800E7C78 respectively. The target list at 0x800DF878 lies between the first set of times and matrices. `func_80055BE0` in `parts.c` reads it at 0x80055C74.
+* `atst.c` and `atat.c` have nine shot times, two gun matrices, a shot origin, an action list and distances 300, -1 ending at 0x800DFA20 and 0x800E7C78 respectively. The target list at 0x800DF878 lies between the first set of times and matrices. `func_80055BE0` in `atst.c` reads it at 0x80055C74.
 
 ## Flight, vehicle and camera tables
 
-* `func_800199E4` initializes three groups of six shorts at 0x800DE0E0, 0x800DE0EC and 0x800DE0F8. The last group ends at 0x800DE104. The initial value of every entry in `racer_math.c` is -1.
+* `func_800199E4` initializes three groups of six shorts at 0x800DE0E0, 0x800DE0EC and 0x800DE0F8. The last group ends at 0x800DE104. The initial value of every entry in `shot.c` is -1.
 * `func_8007CA98` uses the same index for two arrays of twelve paths, starting at 0x800E2948 and 0x800E2A68. `func_8007CA0C` fills index 11 at run time. The missile count and return camera at 0x800E2B9C start at 0 and -2. The last path ends just before 0x800E2B88. IDO rounds that section up to 0x800E2B90. **guess:** three zero integers precede the missile count. Three independent floats also reproduced the code and data. There is no identified reader for these 12 bytes.
-* `vehicle_system.c` covers 784 contiguous bytes from 0x800E2C70. The 16 poses at 0x800E2D38 precede four goals at 0x800E2EB8. The four corners at 0x800E2F1C have coordinates of magnitude 34 and 14.5 in the first two axes. `ship_system.c` covers the 176 bytes starting at 0x800E2F80. The three guessed distance values at 0x800E3024 end just before 0x800E3030.
-* The two floats at 0x800E301C start at zero. `target_actor.c` maps eleven integers at 0x800E3030. The following zero could be another element or alignment. `func_8009E72C` takes eight point addresses from 0x800E31A4 through 0x800E31F8. The two words before the points and the up vector after them complete the 116 bytes at the start of the data in `tie_flight.c`.
+* `speeder.c` covers 784 contiguous bytes from 0x800E2C70. The 16 poses at 0x800E2D38 precede four goals at 0x800E2EB8. The four corners at 0x800E2F1C have coordinates of magnitude 34 and 14.5 in the first two axes. `ship.c` covers the 176 bytes starting at 0x800E2F80. The three guessed distance values at 0x800E3024 end just before 0x800E3030.
+* The two floats at 0x800E301C start at zero. `target.c` maps eleven integers at 0x800E3030. The following zero could be another element or alignment. `func_8009E72C` takes eight point addresses from 0x800E31A4 through 0x800E31F8. The two words before the points and the up vector after them complete the 116 bytes at the start of the data in `tie_flight.c`.
 * `tests/actioncalls.py` uses the action records and relocated pointers at 0x800E6860, 0x800E6C2C and 0x800E7108. The cases distinguish action IDs from positions in a list and check the effects of blending and action priority.
 
 * `func_80029630` reads a byte at 0x800DE040 plus the area index and divides by 0.96. The last nonzero byte is 96 at index 96. The three following zero bytes could be alignment or additional entries. The first local initializer starts at 0x800DE0A4.
@@ -404,10 +406,10 @@ python -c "import csv; a=list(csv.DictReader(open('docs/switches.tsv'),delimiter
 
 ## Player updates, restarts and actor lists
 
-* At 0x800726B4 through 0x800726E0 the demo in `func_80070A40` clears four words and the four local button states in one chain. The IDO `-S` listing for `human_update.c` still contains loads into registers 12, 13 and 14 between stores. The assembled instructions use `$zero` for all four stores. The temporary register sequence moves from `$t3` at 0x80072698 to `$t7` at 0x80072D0C. Splitting the assignment changes the generated code.
+* At 0x800726B4 through 0x800726E0 the demo in `func_80070A40` clears four words and the four local button states in one chain. The IDO `-S` listing for `human.c` still contains loads into registers 12, 13 and 14 between stores. The assembled instructions use `$zero` for all four stores. The temporary register sequence moves from `$t3` at 0x80072698 to `$t7` at 0x80072D0C. Splitting the assignment changes the generated code.
 * At 0x80072F54 and 0x80073090 the crouch toggle and fly argument use logical negation. Replacing it with an equality test against zero changes register allocation. The same choice matters in `func_8007596C` at 0x80077868. The difficulty at 0x80113DFA is 0xCFA bytes into the record starting at 0x80113100. Its base also appears in the late player update.
-* `DISABLE_HITS`, `ENABLE_HITS`, `BRIGHTEN_SCREEN` and `ON_PRESS` in `human_update.c` group actual operations in single-statement macros. The loops affect which addresses receive registers even though the loops themselves emit no instructions. **guess:** the original grouping. More than one placement around the button actions gives the same instructions. The symbols at 0x800E2704 and 0x800E270C coincide with `rate` and `length` of action 24 at 0x800E2394. Writing these two accesses as array fields changes the generated code. Compare `python tools/check.py 80070A40 80073888`.
-* `func_80029044` chooses among eight sectors with the permutation at 0x800DDE80. The mapped data in `racer_state.c` starts at 0x800DDEA8. Nine restart poses and a sentinel at the end of the array at 0x800DDF10 precede a short index at 0x800DE000. `func_80029570` advances this index and resets it at the sentinel. `tests/racecalls.py` exercises the distance boundary, all nine positions, wraparound, a synthetic rotation around three axes, a null area and all 97 progress entries through the compiled code.
+* `DISABLE_HITS`, `ENABLE_HITS`, `BRIGHTEN_SCREEN` and `ON_PRESS` in `human.c` group actual operations in single-statement macros. The loops affect which addresses receive registers even though the loops themselves emit no instructions. **guess:** the original grouping. More than one placement around the button actions gives the same instructions. The symbols at 0x800E2704 and 0x800E270C coincide with `rate` and `length` of action 24 at 0x800E2394. Writing these two accesses as array fields changes the generated code. Compare `python tools/check.py 80070A40 80073888`.
+* `func_80029044` chooses among eight sectors with the permutation at 0x800DDE80. The mapped data in `bike_state.c` starts at 0x800DDEA8. Nine restart poses and a sentinel at the end of the array at 0x800DDF10 precede a short index at 0x800DE000. `func_80029570` advances this index and resets it at the sentinel. `tests/racecalls.py` exercises the distance boundary, all nine positions, wraparound, a synthetic rotation around three axes, a null area and all 97 progress entries through the compiled code.
 * At 0x8007F2A4 the missile routine reads an actor pointer at 0x80114190. The 22 list headers that follow start at 0x80114198 and end with `TTrp` at 0x80114588. `func_80011DB4` uses a 40-byte `ActorList` and a four-byte pointer per kind. IDO aligns each list to eight bytes, giving a 48-byte stride. The last pointer ends at 0x801145B4, before the scheduler at 0x801145C0. The 1,060-byte run is the tail of the 1,972-byte BSS of `actor_init.c`. These bytes are excluded from the initialized ELF data total.
 
 ## Checking optimized static helpers
@@ -415,15 +417,15 @@ python -c "import csv; a=list(csv.DictReader(open('docs/switches.tsv'),delimiter
 * In `src/audio/bank.c` a replacement for `func_800BFA60` can appear to contribute code merely by supplying a fixed result to the loop in `func_800BFC68`. IDO may save an unused float or double argument at its ABI home slot. Removing an unused body that returned an immediate can also change the caller by making a condition undefined. The `-O2` diagnostic now follows immediate register definitions in the block up to each direct call, including its delay slot, and recognizes these spills. Unknown loads and stores remain significant.
 * In `tests/inline_helpers.py` an indexed leaf can reach its real caller through one or two static functions that have no separate index entry. The caller must match and change when the leaf is removed. The controls include unverified and cyclic call chains, fixed arithmetic, dynamic inputs and a helper that updates memory while returning a constant. These tests cover known patterns, and the diagnostic does not establish a unique original body.
 
-## Walker matrices
+## Atst matrices
 
 `func_80056AAC` constructs two gun matrices at stack offsets 0xB0 and 0x70 in its 0xF0-byte frame. See 0x80056AC4, 0x80056BF4 and 0x80056BFC. `func_80056E10` uses a matrix at 0xD0 in a 0x110-byte frame at 0x80057A54. **guess:** both use the same pair of matrices, with the highest matrix 0x40 below the incoming stack pointer. The firing routine uses both matrices and the update uses one. `python tools/check.py 80056AAC 80056E10` checks both.
 
 ## Shared aiming vectors and trooper tables
 
-* The three aiming routines in `src/turret.h` store the direction, heading, firing point and target at the same offsets from the incoming stack pointer. `func_800829C0` uses a position at -0x18 (0x800829EC). `func_80056684` writes its center at -0x48 (0x800569E0, 0x800569F0 and 0x80056A04). `func_800B7938` constructs the local direction at -0x54 (0x800B7D1C through 0x800B7D68). **guess:** these vectors form two shared groups.
-* `src/troop_motion.c` now covers the contiguous 14 functions from 0x800B0E80 to just before 0x800B7064. Its eight-byte string region at 0x800EE950 precedes 792 bytes of literals and switch tables. The distances after the shot records and the state before the action tables form a single writable section ending at 0x800E7B2C. **guess:** one source file originally contained this group. All fourteen functions compare exactly.
-* `D_800E7374` is read as a pointer to a trooper in the motion routine. The same pointer selects a matrix in `camera.c` and `level_events.c`. The player and resource routines clear it. All now use the declaration in `troop.h`.
+* The three aiming routines in `src/aim_work.h` store the direction, heading, firing point and target at the same offsets from the incoming stack pointer. `func_800829C0` uses a position at -0x18 (0x800829EC). `func_80056684` writes its center at -0x48 (0x800569E0, 0x800569F0 and 0x80056A04). `func_800B7938` constructs the local direction at -0x54 (0x800B7D1C through 0x800B7D68). **guess:** these vectors form two shared groups.
+* `src/trooper.c` now covers the contiguous 14 functions from 0x800B0E80 to just before 0x800B7064. Its eight-byte string region at 0x800EE950 precedes 792 bytes of literals and switch tables. The distances after the shot records and the state before the action tables form a single writable section ending at 0x800E7B2C. **guess:** one source file originally contained this group. All fourteen functions compare exactly.
+* `D_800E7374` is read as a pointer to a trooper in the motion routine. The same pointer selects a matrix in `camera.c` and `dolly.c`. The player and resource routines clear it. All now use the declaration in `trooper.h`.
 
 ## Velocity when leaving a train
 
@@ -433,7 +435,7 @@ python -c "import csv; a=list(csv.DictReader(open('docs/switches.tsv'),delimiter
 
 * Run `python tools/check.py --show 80093A1C`. At 0x80095DD0 the HUD reads `D_800D5AB0`. The branch at 0x80095DD8 skips a store of the value just loaded from 0x280(sp). The test survives even though the body has no observable effect. The arrow code shares `DRAW_ARROW` on the two sides. Removing the first call's semicolon in a draft changes register allocation from 0x80096764. Extending `LOCATE_TARGET` over the whole radar loop body changes scheduling at 0x80095930. The original source boundaries are guesses.
 * The vehicle HUDs read the low byte of a color at the same offset from the incoming stack pointer. The loads at 0x8008A2C4 and 0x800957C8 use 0x193 in a 0x1B0 frame and 0x2DB in a 0x2F8 frame. Both are 0x1D below entry. The shared `HudHeader` layout is a guess. No load or store identifies the proposed counter at -0x08. Both vehicle routines do count radar blips.
-* In `func_80098540` the two timers at 0x800E301C and 0x800E3020 are local statics. The branch at 0x8009A2B8 jumps over a second copy of the load in its delay slot. The non-player path in `func_8008DA20` has code in this position. The fighter's brake test feeds two subtractions. The boost test at 0x8009ABD0 ends in a branch to the instruction after the delay slot. The chase camera then takes its distance from the speed calculation. The preceding boost increment and scale are inferred from the speeder and the two other `'dist'` messages in `human_update.c` and `rail_player.c`. The machine code leaves their values undecidable. In `func_8009AE38` three scalar rotation rates reproduce the operand order of `add.s` at 0x8009B578, 0x8009B594 and 0x8009B5AC. The same expressions with array elements change it.
+* In `func_80098540` the two timers at 0x800E301C and 0x800E3020 are local statics. The branch at 0x8009A2B8 jumps over a second copy of the load in its delay slot. The non-player path in `func_8008DA20` has code in this position. The fighter's brake test feeds two subtractions. The boost test at 0x8009ABD0 ends in a branch to the instruction after the delay slot. The chase camera then takes its distance from the speed calculation. The preceding boost increment and scale are inferred from the speeder and the two other `'dist'` messages in `human.c` and `rail_player.c`. The machine code leaves their values undecidable. In `func_8009AE38` three scalar rotation rates reproduce the operand order of `add.s` at 0x8009B578, 0x8009B594 and 0x8009B5AC. The same expressions with array elements change it.
 * In the train ray test, 0x800A3C10 and 0x800A3C1C put the two scale factors in $f22 and $f20. The address formed at 0x800A3C50 feeds both transforms, at 0x800A3C58 and 0x800A3C68. The ground test `func_800A383C` uses every field of the proposed `TrainHitWork`.
 * In the walker update, 0x800B8114 and 0x800B8130 take matrix addresses at 0xC8 and 0x108 of a 0x160 frame. These lie one pair of vectors below the corresponding matrices in `BossStep`. The third matrix is inferred from `func_8004E2DC`, where 0x8004EEF0 supplies 0x140 of a 0x200 frame to `func_80010BBC`. The walker's two random aim adjustments spill a difficulty value at 0x50 at 0x800B81F0 and 0x800B8274. Naming that value as a local changes the spills.
 
@@ -471,9 +473,9 @@ python -c "import csv; a=list(csv.DictReader(open('docs/switches.tsv'),delimiter
 
 * In `func_8002B818` the countdown addresses at 0x8002BE88 and 0x8002BEA0 use `a2` and `v1`. Keeping pointers to the acceleration counter and the bank used by seven collision responses restores this pair. Taking the address of the ray flag on the wall-hit path produces a direct clear at 0x8002F94C. The six zero stores at 0x8002DA3C through 0x8002DA50 fit a chained assignment of the contact and crash flags. **guess:** the local names, shared limits and choice of chained assignment.
 * The state copy at 0x8002FF30 precedes two branches to the same wheelie test. The first targets 0x8002FF5C, a load from 0x318(sp). The branch-likely at 0x8002FF44 targets 0x8002FF60 and performs the identical load in its delay slot. **guess:** the shared code was reached by a jump to the second case. Compare with `python tools/check.py --show 8002B818`.
-* In `func_800741A0` the horizontal components of two vectors are cleared in pairs. PAL reloads the second hand component at 0x8007438C but keeps the corresponding offset in a register. The weapon-time stores at 0x800743C0, 0x800749B0 and 0x80074F9C use the same field. **guess:** a statement macro at these three sites accounts for the different register lifetimes. Both calls to `func_80075750` in `human_update.c` pass the player's velocity. The routine compares squared length, combines pushes and removes the opposing component. The separate intermediate names are inferred.
+* In `func_800741A0` the horizontal components of two vectors are cleared in pairs. PAL reloads the second hand component at 0x8007438C but keeps the corresponding offset in a register. The weapon-time stores at 0x800743C0, 0x800749B0 and 0x80074F9C use the same field. **guess:** a statement macro at these three sites accounts for the different register lifetimes. Both calls to `func_80075750` in `human.c` pass the player's velocity. The routine compares squared length, combines pushes and removes the opposing component. The separate intermediate names are inferred.
 * In `func_800901E0` the goal state tested at 0x80090430 is read through the goal pointer. A separate local for this pointer retains the register used for the path point. Three statements write one zero register to the three translation components in ascending address order at 0x80091B9C through 0x80091BA4. **guess:** the named speed, flap, steering and altitude limits. In `func_8009BBFC` the six stores at 0x8009C094 through 0x8009C0A8 initialize two vectors that the speeder obtains from the ground query.
-* `func_8007F954` sends the proximity and directed shot records from 0x84(sp) at 0x800801C4 and 0x800805C4. The shot direction at 0x800806D4 occupies 0xA0(sp), establishing a 32-byte buffer. The drone in `func_80028A3C` handles these two messages and vehicle contact together. **guess:** `ImpactMessage` in `impact.h` is their common storage. The vehicle sends its kind at +4, its address at +8 and a strength at +0xC. See the senders in `vehicle_system.c` and `ship_system.c` and the receivers in `parts.c` and `walker.c`.
+* `func_8007F954` sends the proximity and directed shot records from 0x84(sp) at 0x800801C4 and 0x800805C4. The shot direction at 0x800806D4 occupies 0xA0(sp), establishing a 32-byte buffer. The drone in `func_80028A3C` handles these two messages and vehicle contact together. **guess:** `ImpactMessage` in `impact.h` is their common storage. The vehicle sends its kind at +4, its address at +8 and a strength at +0xC. See the senders in `speeder.c` and `ship.c` and the receivers in `atst.c` and `atat.c`.
 
 ## Contact, clip blending and movement
 
@@ -494,12 +496,12 @@ python -c "import csv; a=list(csv.DictReader(open('docs/switches.tsv'),delimiter
 
 ## Boss timers, path cameras and fighters
 
-* `func_80051A44` compares each timer as a float, then widens it at 0x80051AD4 and 0x80051B04 before subtracting the frame time. At 0x80051B78 it writes the `LEnd` message kind to 0x24(sp) and passes that address at 0x80051B80. The handlers in `human_update.c` and `vehicle_system.c` use the kind alone. **guess:** both updates use a countdown macro. The local tuning values in `func_8004736C`, `func_80048060` and `func_8004A1B0` account for their frames without an unused matrix.
+* `func_80051A44` compares each timer as a float, then widens it at 0x80051AD4 and 0x80051B04 before subtracting the frame time. At 0x80051B78 it writes the `LEnd` message kind to 0x24(sp) and passes that address at 0x80051B80. The handlers in `human.c` and `speeder.c` use the kind alone. **guess:** both updates use a countdown macro. The local tuning values in `func_8004736C`, `func_80048060` and `func_8004A1B0` account for their frames without an unused matrix.
 * `func_80061B18` tests the squared horizontal distance against two limits before taking the square root. **guess:** a single distance variable holds both values and the vertical component of the forward vector has its own name. Compare the loads at 0x80061EA0, 0x80061F40 and 0x80061FE8. In `func_80062B4C`, the sum of squares ending at 0x80063278 is in single precision. The comparisons at 0x800630CC and 0x8006352C are in double precision.
 * `func_80092F30` uses the same double product from 0x80093550 at 0x80093570 and 0x80093594 for the two camera axes. `func_8009F4A8` queries the hull at 0x8009F9B8, then calls the segment test four times from 0x8009FA18 to 0x8009FA6C. **guess:** the coordinate wrap uses a common macro for all three axes.
 * `func_800A1F14` widens a random fraction at 0x800A1FC0, multiplies in double precision, then narrows the result for the rotation call. The node receives the matrix at 0x58(sp) at 0x800A1FE0. **guess:** it belongs to a temporary `Placement` like the fighter's own. Only the matrix is used.
 
-## Racer shots, train troops and guided missiles
+## Bike shots, train troops and guided missiles
 
 * `func_800335C0` passes the same message address for `shot`, `nois` and `Stds`. The directed shot starts at 0x180(sp) and its direction pointer goes to 0x19C(sp) at 0x80033D34. The sequence at 0x80033E10 reads flags, combines them and takes the low four bits. **guess:** the door and platform checks share a macro, as do the two sends to individual actors. Compare `func_80065738` for the separate trace results.
 * In `func_8009D33C` the `KChk` comparison reads the word at message +8 and a flight record field at +0x6C (0x8009DBD8 through 0x8009DBE4). On equality the actor at message +4 receives `KKil` (0x8009DBF4). The receiver identifies these two fields independently of the size of the stack frame in the sender `func_80028708`.
@@ -546,7 +548,7 @@ python -c "import csv; a=list(csv.DictReader(open('docs/switches.tsv'),delimiter
 ## Display lists and graphics task
 
 * In `build/pal.bin`, subtract 0x80000400 from a RAM address to find its file offset. The 56 big-endian words at 0x800E8E30 point in order to distinct lists from 0x800E7FB0 up to the table. Each list starts with pipe sync and ends with the end-list command. Their lengths by row are 5, 8, 8, 9, 9, 9, 8, 8, 8, 8, 8, 10, 10 and 8 commands per column. `func_800BC6D0` selects a row by texture kind and a column by the fog bit and the test of `D_800D5BFC`. Identical lists still have different addresses. `tests/surfacecalls.py` checks all 56 pointers and draws synthetic nodes with the rebuilt table.
-* `func_800BB848` transfers 16 bytes at 0x800E8F18 into the first directional light. The next word at 0x800E8F28 controls frame setup. The diffuse color has three known shorts at 0x800E8F34. Two alignment bytes and four inferred shorts precede the directions. See "Time and drawing". At 0x800E8F44 the renderer reads three shorts. In `src/savegame.c` case 32 the calls to the vector functions use three floats starting at the same address. `LightDirection` gives both views of the twelve bytes. Only the first direction is sent to the light.
+* `func_800BB848` transfers 16 bytes at 0x800E8F18 into the first directional light. The next word at 0x800E8F28 controls frame setup. The diffuse color has three known shorts at 0x800E8F34. Two alignment bytes and four inferred shorts precede the directions. See "Time and drawing". At 0x800E8F44 the renderer reads three shorts. In `src/save_and_input.c` case 32 the calls to the vector functions use three floats starting at the same address. `LightDirection` gives both views of the twelve bytes. Only the first direction is sent to the light.
 * `func_800BBDD8` selects the viewport (0x800E8F60), geometry settings (0x800E8F70) and rasterizer settings (0x800E8F90). 0x800E9010 disables texturing. `func_800CB5E8` converts the split halves at 0x800E9078 to a matrix with diagonal 1/8, 1/8, 1/8, 1. `python tools/check.py --controls` runs the conversion, checks the viewport and tests the light and fog commands in `tests/framecalls.py`.
 * In the graphics task at 0x800E9038 the 1,024-byte stack begins at 0x801900E0, followed by the 16,384-byte FIFO. 0x800BB6A8 and 0x800BB6C0 restore its bounds. Its end at 0x801944E0 is also the address of the view. The load at 0x800BBB70 reads `view.far` at offset 0x110. `func_800BD740` tests the area count against 31 at 0x800BD75C. The code uses 31 records of eight bytes from 0x80194618. The word at 0x801945FC and a 32nd area record at 0x80194710 are guesses. The yield buffer starts at 0x80194720 and the task gives its length as 0xC00.
 * The task exposed a false rejection in `tools/sections.py`. Its data pointers to uninitialized buffers gave `invalid initializer relocation in .data`. The checker now accepts direct pointers to a named, checked local BSS object and an external reference to the start of another mapped BSS region. Both require zero addends. `tests/controls.py` includes offsets, an interior symbol and an incorrect FIFO end. BSS contributes no bytes to the sparse ELF. **guess:** boundaries between the rendering source files, buffer names and names for the material formulas.
@@ -555,16 +557,16 @@ python -c "import csv; a=list(csv.DictReader(open('docs/switches.tsv'),delimiter
 
 * The pointer at 0x800D11B8 is 0x800F0060. The dispatch code stores the frame interval at +0x4C at 0x800BF944. It stores the next interval at +0x50 at 0x800BF8E0 and updates the time at +0x54 at 0x800BF8E4 and 0x800BF8EC. This accounts for a player of 0x58 bytes, ending at the configuration passed to `func_800BF924`. That record takes 12 bytes and the two bank pointers follow at 0x800F00C4 and 0x800F00C8. See `src/audio/sound.h` and `func_80006618`.
 * In `src/sound_driver.c` the 48 DMA buffers start at 0x800F0140. Each has two links, a device address, a frame number and a data pointer. The last buffer ends at 0x800F0500. `func_80006038` clears the heap storage and aligns its working pointer to 64 bytes. **guess:** the 0x500 bytes from 0x800F0510 to 0x800F0A10 hold 64 I/O records of 20 bytes, one per queue slot. The 108 bytes from 0x800F0060 end at 0x800F00CC. IDO rounds to 0x800F00D0. **guess:** eight unused bytes precede the audio manager at 0x800F00D8. A single double at 0x800F00D0 gives the same addresses. The heap header at 0x80112298 follows four bytes of alignment.
-* `tests/dmacalls.py` invokes the callback returned by `func_800064E0`. A request ending exactly at the buffer end hits the cache, including a zero-length request there. `func_800064F8` frees entries when `lastUsed + 1 < audioFrame` with unsigned arithmetic. New free entries follow the head. These examples skip hardware I/O.
+* `tests/dmacalls.py` invokes the callback returned by `func_800064E0`. A request ending exactly at the buffer end hits the cache, including a zero-length request there. `func_800064F8` frees entries when `lastUsed + 1` is below the frame counter `D_800F0500`, with unsigned arithmetic. New free entries follow the head. These examples skip hardware I/O.
 * The 64-byte task at 0x800D11D0 begins with type 2 and flags 2. Its final two words name 0x400 bytes at 0x80195320, immediately after the graphics yield buffer. `func_80006268` sets the input length and pointer before submitting the task. The audio and graphics task code and data pointers do not establish the contents of the microcode. For the source boundaries of the sound files see "PAL intersection, aim and sound objects".
 * `src/os/exception.c` posts event 15 and `func_800C0950` registers each queue and message in eight bytes. The 16 entries starting at 0x80195730 end at the task copy in `func_800C09C0` at 0x801957B0. The next 64 bytes lead to the VI manager at 0x801957F0.
-* A 15-entry event table produced the same rounded section length as 16. The checker now verifies the end of the last object even in a section of length divisible by 16. `tests/controls.py` includes the short table and a short yield buffer. `tests/relocations.py` checks a three-float local against a 16-byte map. The map now excludes 45 bytes of trailing alignment across the former `speeder.c`, `vehicle_system.c`, `stream_decode.c`, `input.c`, `scheduler.c` and `os/vi_manager.c`.
+* A 15-entry event table produced the same rounded section length as 16. The checker now verifies the end of the last object even in a section of length divisible by 16. `tests/controls.py` includes the short table and a short yield buffer. `tests/relocations.py` checks a three-float local against a 16-byte map. The map now excludes 45 bytes of trailing alignment across six files, among them `speeder.c`, `scheduler.c` and `os/vi_manager.c`.
 * IDO finds a quoted header beside its source before searching include flags. Inlining probes write a temporary copy of the draft, which used to put the installed header first. `tests/inline_helpers.py` checks that an inline caller still resolves the type supplied by the draft header.
 
 ## Object boundaries and alignment
 
 * `python tools/check.py --controls` rejects an eight-byte pair mapped as 16, nine camera flags in place of ten, and an invented word in the alignment before `D_80112D20`. IDO gives the same rounded section size in each case. The checker reads the sizes of initialized objects from the IDO listing, including anonymous copies of automatic initializers. It checks the gaps between objects against `docs/alignment.tsv`. A direct load at 0x800246D0 also catches an omitted `D_8018D0A4` even though IDO still puts the frames at 0x8018D0A8. Adjacent upper-immediate and memory instructions expose some cross-file references. This scan cannot rule out indirect uses.
-* The compiler listings for `vehicle_system.c`, `human_update.c`, `libc/print.c`, `libc/print_int.c`, `navigation.c`, `scheduler.c`, `os/vi_manager.c` and `os/pi.c` leave 2, 2, 11, 11, 1, 8, 8 and 8 bytes respectively at the ends of the former ranges. The map excludes those 51 bytes. `python tools/check.py --rebuild` reports the initialized byte count separately from BSS.
+* The compiler listings for `speeder.c`, `human.c`, `libc/print.c`, `libc/print_int.c`, `boss.c`, `scheduler.c`, `os/vi_manager.c` and `os/pi_manager.c` leave 2, 2, 11, 11, 1, 8, 8 and 8 bytes respectively at the ends of the former ranges. The map excludes those 51 bytes. `python tools/check.py --rebuild` reports the initialized byte count separately from BSS.
 * `func_800210EC` stops at 15 frames. The frame and color arrays start at 0x8018D0A8 and 0x8018D128, so 16 frames fit. **guess:** there are also 16 colors. The last one is never written by this routine. `tests/framequeue.py` checks the limit and the adjacent render counters.
 * The update at 0x80026050 through 0x80026078 uses the two words at 0x800DDE10. The actor settings from 0x800DDE20 through 0x800DDE4B include a halfword at 0x800DDE40. Instructions at 0x80027644, 0x8002764C, 0x80027654 and 0x80027670 access four halfwords spaced four bytes apart from 0x800DDE4C. The pitch and volume at 0x800DDE60 and 0x800DDE64 both start at 0.01f. **guess:** the original file boundaries.
 * `func_800088A0` uses a limit of 80 at 0x80008BC8. The position, color and flag arrays start at 0x801126D0, 0x80112810 and 0x80112950. Their end at 0x801129A0 also appears at 0x80019A88. The three glyph ranges at 0x800D13A0 are byte pairs (11, 26), (1, 10) and (37, 14).
@@ -573,29 +575,29 @@ python -c "import csv; a=list(csv.DictReader(open('docs/switches.tsv'),delimiter
 ## Shared level state
 
 * At 0x80019BC8 the destination is 0x80113100. At 0x80019BDC the copy loop sets its end 0xCFC bytes past its starting cursor. It reads from level offset 0x2F0 at 0x80019C20 and the next field, the near plane, is at 0xFEC. This accounts for all 3,324 bytes through 0x80113DFB. `func_80011990` writes the Z components of five rows 0x258 bytes apart at 0x800119B0 through 0x800119C0. **guess:** each row holds 50 positions. The 200 bytes at offset 0xBB8 are part of the copy. Their internal layout is unknown.
-* The camera position at 0x80113DD0 and the six fields at 0x80113DE8, 0x80113DEC, 0x80113DF0, 0x80113DF4, 0x80113DF8 and 0x80113DFA all belong to this record. The halfword store at 0x80011A48 sets difficulty to 2. The menu also assigns that field. `node_state.h` holds the three-way selection, while the train and TIE code retain their own arithmetic for a fixed step per difficulty level.
-* `func_800276B0` stores the player's answer at 0x8018D170 in the delay slot at 0x800279C0. The racer update forms the address of the last good pose at 0x8002A808 and 0x8002B534. It clears 0x8018D180 at 0x8002A844. IDO aligns the pose at 0x8018D188, leaving four bytes between the flag and the pose. **guess:** these two objects were in the same file.
+* The camera position at 0x80113DD0 and the six fields at 0x80113DE8, 0x80113DEC, 0x80113DF0, 0x80113DF4, 0x80113DF8 and 0x80113DFA all belong to this record. The halfword store at 0x80011A48 sets difficulty to 2. The menu also assigns that field. `level_state.h` holds the three-way selection, while the train and TIE code retain their own arithmetic for a fixed step per difficulty level.
+* `func_800276B0` stores the player's answer at 0x8018D170 in the delay slot at 0x800279C0. The bike update forms the address of the last good pose at 0x8002A808 and 0x8002B534. It clears 0x8018D180 at 0x8002A844. IDO aligns the pose at 0x8018D188, leaving four bytes between the flag and the pose. **guess:** these two objects were in the same file.
 
 * `tests/nodecalls.py` loads a synthetic level into rebuilt code, checks the entire copied record, then changes difficulty and option bits independently. It checks which fields reset, whether ceiling clamping runs and whether a second projection at the same time preserves the cached matrix.
 
 ## Bike, menu and boss storage
 
 * The bike takes the addresses of thirteen three-float vectors from 0x8018D1F0 through 0x8018D2B0. For example, 0x80030328 forms the first address and 0x800302AC forms the last. IDO aligns each vector to eight bytes. The mapped run includes twelve four-byte gaps and ends before 0x8018D2BC. There is no identified object at 0x8018D1E0 through 0x8018D1EF.
-* The fade at 0x8018D2C0 precedes the 512-byte save at 0x8018D2C8. `func_80036188` takes the name buffer at 0x8018D4E8 with a limit of 15. The edit path also copies a slot name into this buffer. **guess:** the buffer has the same 16-byte capacity as the slot name, followed by an unused short at 0x8018D4F8. An 18-byte buffer gave the same link. A 17-byte buffer required a different alignment row. Dropping just the short moved the next variable, read at 0x8003BC1C, from 0x8018D4FA to 0x8018D4F8. The stores at 0x800361A4 and 0x8003BC14 show the length at 0x8018D4FC and a flag at 0x8018D500. Their storage ends at 0x8018D504, followed by `navigation.c` at 0x8018D510 after alignment.
+* The fade at 0x8018D2C0 precedes the 512-byte save at 0x8018D2C8. `func_80036188` takes the name buffer at 0x8018D4E8 with a limit of 15. The edit path also copies a slot name into this buffer. **guess:** the buffer has the same 16-byte capacity as the slot name, followed by an unused short at 0x8018D4F8. An 18-byte buffer gave the same link. A 17-byte buffer required a different alignment row. Dropping just the short moved the next variable, read at 0x8003BC1C, from 0x8018D4FA to 0x8018D4F8. The stores at 0x800361A4 and 0x8003BC14 show the length at 0x8018D4FC and a flag at 0x8018D500. Their storage ends at 0x8018D504, followed by `boss.c` at 0x8018D510 after alignment.
 * The load at 0x8003E0E8 uses 0x8018EB08, the height of the point passed to the ground query in `func_80051D84`. The 52 points whose address is formed at 0x800456A4 and 0x800456A8 use 108 bytes each. The call at 0x800456C8 gives `func_800055D8` that count and the two tables at 0x800DE8C8 and 0x800DEB38. The last point ends just before 0x8018EB00, the start of the floor point. **guess:** the floor point and the previous boss position belong in the same file as the values between them.
 * The loads at 0x800AA0EC, 0x800AA5F0 and 0x800AA66C are of `D_80114558.count` at offset 8. The train player array follows this actor list. The hint pointers loaded at 0x80071960 and 0x80071988 are entries 9 and 2 of `D_800E280C`. The idle rate stores at 0x80073714 and 0x80073750 and the duration at 0x80073790 address the fields at offsets 0x10 and 0x18 of action 24. A pointer to that action preserves all 11,848 bytes of `func_80070A40`. Spelling out the indexed field in each statement adds one instruction.
-* The descent value at 0x800DE728 has its own symbol in `navigation.c`. A field at offset 0x48 in a single large union changes 16 words of `func_8004F858`, beginning at 0x800516C0. Both forms refer to the same storage. See the arm sequence below.
+* The descent value at 0x800DE728 has its own symbol in `boss.c`. A field at offset 0x48 in a single large union changes 16 words of `func_8004F858`, beginning at 0x800516C0. Both forms refer to the same storage. See the arm sequence below.
 
 ## Shot and particle rings, player and boss storage
 
 * The two loops in `func_800199E4` copy six signed halfwords per array. The arrays at level offsets 0x2A8, 0x2B4 and 0x2C0 feed the shot cursor, first and end indices in that order. The three arrays at 0x2CC, 0x2D8 and 0x2E4 feed the particle first, cursor and last indices. The stores at 0x80019B3C, 0x80019B4C and 0x80019B5C show the order for the first particle group. `func_800324B0` wraps on equality with the end. `func_800645C0` wraps only after passing the last index. See `level_rings.h`.
-* In `docs/sections.tsv` the boss storage through 0x8018F327 precedes the four floats at 0x8018F330. Each of the three 12-byte particle arrays starts on an eight-byte boundary. IDO leaves four bytes after each of the first two. The position vectors at 0x8018F3B8 and 0x8018F3D0 and the camera matrix at 0x8018F3F8 also require alignment. `docs/alignment.tsv` lists the internal gaps. The boss health, timer and kind at 0x8018F4BC through 0x8018F4C7 are shared by `func_8007AC64` and the HUD. `python tools/check.py --draft src/human_update.c` verifies this storage.
+* In `docs/sections.tsv` the boss storage through 0x8018F327 precedes the four floats at 0x8018F330. Each of the three 12-byte particle arrays starts on an eight-byte boundary. IDO leaves four bytes after each of the first two. The position vectors at 0x8018F3B8 and 0x8018F3D0 and the camera matrix at 0x8018F3F8 also require alignment. `docs/alignment.tsv` lists the internal gaps. The boss health, timer and kind at 0x8018F4BC through 0x8018F4C7 are shared by `func_8007AC64` and the HUD. `python tools/check.py --draft src/human.c` verifies this storage.
 
 ## Controller input and startup queues
 
-* `python tools/check.py --show 80014550` shows a mask at 0x80114648, four-byte controller results at 0x80114638 and a byte cleared at 0x800D3EE8 if the scan finds no controller. The initialized byte is 1. `func_800145D4` writes the stick and button fields of the second input as well as the first on the fallback path. The reconstructed pair begins at 0x80114668. Its ownership by `savegame.c` is a guess. The last field of the first input starts at 0x8011467C.
+* `python tools/check.py --show 80014550` shows a mask at 0x80114648, four-byte controller results at 0x80114638 and a byte cleared at 0x800D3EE8 if the scan finds no controller. The initialized byte is 1. `func_800145D4` writes the stick and button fields of the second input as well as the first on the fallback path. The reconstructed pair begins at 0x80114668. Its ownership by `save_and_input.c` is a guess. The last field of the first input starts at 0x8011467C.
 * For IDO, choosing `D_80114668->mask` instead of `D_80114668[0].mask` can change the register for the same load. Replace the former with the latter in a draft of `src/bike.c` and run `python tools/check.py --draft FILE --show 8002A5FC`. At 0x8002B02C the draft uses $v0 while PAL uses $v1. The first difference is at 0x8002B00C. Seven units now access the input directly through `input.h`.
-* In `src/os/thread_queue.c`, the pointers at 0x800E9AD8 and 0x800E9ADC initially point to the two words 0 and −1 at 0x800E9AD0. `func_800BE940` puts this same end marker in both queue heads. The timer head at 0x800E9E90 points to 0x80197CC0. `tests/coldpad.py` checks the initial words in the linked image and exercises the PAL reset below and at 500 ms, repeated initialization and a busy serial interface. CP0, cache calls, yield and the device replies are simulated. `tests/ringcalls.py` checks allocation and wrap in all six groups from `level_rings.h`. Both run in `python tools/check.py --controls`.
+* In `src/os/thread_queue_remove.c`, the pointers at 0x800E9AD8 and 0x800E9ADC initially point to the two words 0 and −1 at 0x800E9AD0. `func_800BE940` puts this same end marker in both queue heads. The timer head at 0x800E9E90 points to 0x80197CC0. `tests/coldpad.py` checks the initial words in the linked image and exercises the PAL reset below and at 500 ms, repeated initialization and a busy serial interface. CP0, cache calls, yield and the device replies are simulated. `tests/ringcalls.py` checks allocation and wrap in all six groups from `level_rings.h`. Both run in `python tools/check.py --controls`.
 
 ## Startup memory and node matrices
 
@@ -608,15 +610,15 @@ python -c "import csv; a=list(csv.DictReader(open('docs/switches.tsv'),delimiter
 
 * In `build/pal.bin` take 28 records of 80 bytes from 0x800E9210, using 0x80000400 as the image base. The first bytes form the sequence 0 through 27. Entries 2 and 16 agree in full with the separate modes at 0x800E9E40 and 0x800E9170. `tests/vicalls.py` checks the same relationships in the rebuilt ELF. The 14-mode families and the macro boundaries in `src/os/vi_control.c` are guesses.
 * `func_800C12A0` starts with two 48-byte contexts at 0x800E9100. The words at 0x800E9160 and 0x800E9164 point to the first and second. `func_80019120` selects PAL and sets both fields of the writable mode to yScale 0x35C and vStart 0x002F0260. `func_8001C2C8` restores 0x400 and 0x005F0239. The mode table stays intact. The audio rate calculation in `func_800BE9B0` uses signed division on the clock at 0x800E916C.
-* `src/os/pi.c` supplies the thread at 0x80196A00 and the top of a 0x1000-byte stack to `func_800C13B0`. Its manager queue has a one-message buffer at 0x80197BC8. The access queue at 0x80197D08 has its own one-message buffer at 0x80197D00. `src/os/pi_access.c` holds the PI lock separately from the SI lock. File boundaries are guesses.
+* `src/os/pi_manager.c` supplies the thread at 0x80196A00 and the top of a 0x1000-byte stack to `func_800C13B0`. Its manager queue has a one-message buffer at 0x80197BC8. The access queue at 0x80197D08 has its own one-message buffer at 0x80197D00. `src/os/pi_access.c` holds the PI lock separately from the SI lock. File boundaries are guesses.
 * The controller pak code uses the 64 bytes at 0x80197D20. The debug thread at 0x80197E60 ends at 0x80198010. **guess:** The debug input buffer occupies the intervening 256 bytes. The exact length cannot be inferred from its users. See `src/os/debug_io.c`.
 
 ## Paths, display state and radar
 
 * `func_8001C548` reads the matrices at 0x800D5C24, 0x800D5C64 and 0x800D5CA4. The rows multiply the descending powers of the segment parameter. Differentiating the first matrix once and twice gives the others with leading zero rows. `tests/splinecalls.py` computes the uniform cubic basis independently by the Cox–de Boor recursion and exercises the compiled path followers at forks, endpoints and zero tangents.
-* The two float defaults at 0x800D12B8 and 0x800D12BC are 10 and 100. `func_800BBB48` writes the bounds used by `src/sound_request.c`. The five display words at 0x800D12E4 start with values 0, 1, 0, 0, 0. See `src/overlay_state.c`, `src/overlay.c` and the fade switches in `src/sequence.c`. The preceding zero at 0x800D12E0 is discussed under the overlay split. The display mode, rounded rate and frame count are halfwords at 0x800DDCF0, 0x800DDCF4 and 0x800DDCF8. The initial rate is 30. The original source file boundaries are guesses.
+* The two float defaults at 0x800D12B8 and 0x800D12BC are 10 and 100. `func_800BBB48` writes the bounds used by `src/sound_play.c`. The five display words at 0x800D12E4 start with values 0, 1, 0, 0, 0. See `src/overlay_state.c`, `src/overlay.c` and the fade switches in `src/sequence.c`. The preceding zero at 0x800D12E0 is discussed under the overlay split. The display mode, rounded rate and frame count are halfwords at 0x800DDCF0, 0x800DDCF4 and 0x800DDCF8. The initial rate is 30. The original source file boundaries are guesses.
 * `func_8009271C` collects up to 16 radar reports at 0x8018F7B8. `func_8009D33C` keeps up to 32 at 0x8018FB38. The latter computes the squared distance at offset 0x14 and replaces the first farthest entry only when the incoming distance is smaller. `tests/radarcalls.py` checks both limits and the behavior on ties and NaNs, including the consumer at 0x8008729C. It also runs the sender `func_80028708` through both callbacks.
-* The cable test at 0x8008713C compares against nine. It does not confirm a tenth vector before 0x8018FAF0. See "The speeder object". The two trooper group arrays at 0x80190030 and 0x80190040 use the same index to associate a troop ID with its delay in `src/troop_motion.c`.
+* The cable test at 0x8008713C compares against nine. It does not confirm a tenth vector before 0x8018FAF0. See "The speeder object". The two trooper group arrays at 0x80190030 and 0x80190040 use the same index to associate a troop ID with its delay in `src/trooper.c`.
 
 ## Screen sizes and depth storage
 
@@ -679,7 +681,7 @@ each. The intro list at 0x800DE13C has seven. The label tables at 0x800DE158,
 `func_80021420` gets the first and third bases at 0x800222F4 and 0x8002232C.
 The first table ends in an empty string after seven nonempty entries.
 The short directive and the two empty strings at 0x800EB840, 0x800EB844 and
-0x800EB848 come from `menu_options.c`. The other targets are external.
+0x800EB848 come from `menu_tables.c`. The other targets are external.
 `func_800359F0` sets the short at 0x800DE280 to 2. When picture zero takes
 this selection it resets the short to its initial -1. See `func_8003CFDC`
 in `menu.c`. The four intervening pointers at 0x800DE284 are outside both
@@ -754,7 +756,7 @@ and `func_80024208` uses 0x800DE294. The two functions of
 In PAL at least the three words before that address share an object
 with the pointer at 0x800DE290. Directly in front of the data of
 `menu.c` the values would pull its first short from 0x800DE2C0 to
-0x800DE2BC. The physical join with `menu_options.c` remains open.
+0x800DE2BC. The physical join with `menu_tables.c` remains open.
 
 ## Sequence and camera state
 
@@ -765,6 +767,15 @@ increments it per entry. After the 12 bytes of playback state at 0x800DFA7C the 
 The separate float at 0x800E17CC starts at
 100000.0 and receives the camera distance at 0x80062508 and 0x80062B18.
 The text between these ranges is outside both mappings.
+
+## Kinds of pickups in the levels
+
+After each of the 32 directory slots was loaded in a bounded run, the list
+'Dfob' held 909 records of stride 0xA4 in 13 of them. The word at +0x88
+selects the pickup. Its values were 0, 1, 2, 3, 5, 8, 11, 13 through 17 and
+21. The code of the player on foot also handles 4, 6, 9, 10, 19 and 20, which
+no level has. Both keys (8 and 11) lie in slot 25. `func_8005B684` hides
+records by difficulty and leaves the word unchanged.
 
 ## Troop subtype and shot selection
 
@@ -787,7 +798,7 @@ The pause and input fields at 0x800D3ED0 through 0x800D3EF7 include
 two signed steps, two hold flags, two timers and a cursor at 0x800D3EEC.
 See `src/pause.h`, `func_80014550` and `func_800147C4`. The placement
 of these fields in `pause_state.c` and the following tables in
-`savegame.c` is a guess. The gap after the diagram slide value at
+`save_and_input.c` is a guess. The gap after the diagram slide value at
 0x800D3EFC (0x800D3F00..0x800D3F07) remains outside the mappings;
 0x800D3EF8 and 0x800D3EFC are mapped in `pause_state.c`
 (see "Controller selection, save slots and debug display").
@@ -1137,7 +1148,7 @@ edge, and release. The test checks the buttons and repeat timers too.
 
 `tests/firstdraw.py` follows four cases through `func_800BC3D0`.
 The depth clear has 23 graphics commands. Enabling the additional color
-clear with bit 1 of `NodeState` at +0xCF8 gives 26. The synthetic input
+clear with bit 1 of `LevelState` at +0xCF8 gives 26. The synthetic input
 leaves bit 0 clear so these cases require no star data. The test checks
 four packed matrices, light data, task descriptors, command words, buffer
 guards and DMA requests. The signal processor receives a task at
@@ -1203,7 +1214,7 @@ includes those 128 bytes alongside the assembled processor routines.
 
 ## Checking complete object files
 
-In `src/racer_move.c`, changing the assignment `dust = 0.6f` to `0.7f`
+In `src/bike_gang.c`, changing the assignment `dust = 0.6f` to `0.7f`
 preserves the 5,988 instruction bytes of both functions. IDO still changes
 a literal at `0x800EB790`. The first different byte is `0x800EB791`
 (`19` becomes `33` in hex). `python tools/check.py --controls` rejects
@@ -1256,7 +1267,7 @@ queue head, the new thread's priority once at 0x800C5334, then the
 priority of each entry it passes. It loads the last link again at
 0x800C5364 before the three stores. `func_800C5378` loads the head and
 the first link, then stores the head. The C makes the same accesses in
-the same order. The C models are in `queue_ops.c` and the assembly is in `exception.s`.
+the same order. The C models are in `thread_queue_insert.c` and the assembly is in `exception.s`.
 
 It also observes 72 event deliveries. The posting path of `func_800C51B8`
 loads each count once, at 0x800C51D4 and 0x800C51D8. It stores the message,
@@ -1269,15 +1280,15 @@ assembler checks both paths together.
 
 * `func_8000C820` tests the first two words at 0x800D13B0 and 0x800D13B4
   before changing the current area. The other two words hold area pointers.
-  `python tools/check.py --draft src/action_update.c` verifies four initial zeros.
-* The halfword at 0x800E28D4 records held buttons. `src/human_update.c`
+  `python tools/check.py --draft src/area_collision.c` verifies four initial zeros.
+* The halfword at 0x800E28D4 records held buttons. `src/human.c`
   tests it before starting the jet pack and changing weapons. The first
   view float is at 0x800E28D8. IDO aligns it past a two-byte gap.
   The range at 0x800E2220 includes the two initial multipliers, a double
   at 0x800E2230, then the starting fuel and health at 0x800E223C and
   0x800E2240. **guess:** the next word, 0xBF800000, is another float.
   It represents -1.0 and could instead be an integer with the same bits.
-  No direct read has been identified. `python tools/check.py --draft src/human_update.c`
+  No direct read has been identified. `python tools/check.py --draft src/human.c`
   checks the complete group. The controls change the sign of the unused word
   to verify that its bytes still count.
 * **guess:** the four functions starting at 0x800A23E0 form a separate
@@ -1293,7 +1304,7 @@ assembler checks both paths together.
   0x474. The second data group starts at 0x800E9EC0 with the values 0 and 1.
   The exception handler reads the former. It also checks the reset flag
   at 0x800E90F8 just after the counter rate. `python tools/check.py --draft
-  src/os/debug_io.c --draft src/os/debug_send.c --draft src/os/initialize.c`
+  src/os/debug_io.c --draft src/os/debug_send.c --draft src/os/system_init.c`
   checks the three units. The handler has its own check in
   `python tools/check.py --assembly`.
 
@@ -1303,7 +1314,7 @@ assembler checks both paths together.
 
 - `800C55D0..800C592F` contains the seven filter procedures. Reversing their definitions gives the PAL order at `-O3`. At `800C5D50..800C6D8F` the auxiliary bus ends at `800C5DE8` exclusive with eight zero bytes before the main bus. The two main bus functions at `800C5DF0` and `800C5E20` end exactly at `800C5F40`. The next four use the same load filter. The parameter handler assigns either `800C6114` or `800C65EC`, and the static helper at `800C64C0` stays with its caller. The resampler follows.
 - guess: the split at `800C5F40` reflects the original units. There is no padding there. A combined reversed definition order puts the handlers before the main bus pull in this build. With a separate load filter, simply reversing all four definitions puts `800C6114` last. The chosen order places all nine procedures and the 64-byte read-only range starting at `800EEF80`. Other source organizations could give the same order.
-- guess: `800CCDA0` belongs to a separate thread removal unit. The end of debug I/O at `800CCD94` exclusive leaves 12 zero bytes before it, and there are eight more at `800CCE98` before filter initialization. Keeping it with `800C4910` in `priority.c` links the wrong procedure at `800CCDA0`. The linked group starts at `800CC7F0` and checks the debug data and BSS as well.
+- guess: `800CCDA0` belongs to a separate thread removal unit. The end of debug I/O at `800CCD94` exclusive leaves 12 zero bytes before it, and there are eight more at `800CCE98` before filter initialization. Keeping it with `800C4910` in `message_send_front.c` links the wrong procedure at `800CCDA0`. The linked group starts at `800CC7F0` and checks the debug data and BSS as well.
 - The next group starts at `800CCEC0`. With the earlier `fx_bus.c` order all eight routines matched separately, but the definition intended for `800CCEC0` landed at `800CD28C`. Reordering those definitions places the bus and copy code with the switch table at `800EF1B0`. The integer and floating print groups start at `800CDB50` and `800CDE50`. These four independent links together cover every text byte through `800CEC1F`.
 
 ## Passing loader state to main
@@ -1320,7 +1331,7 @@ The complete decoded 974,528 bytes start at `80001E40` and end just before `800E
 
 `python tools/check.py --link` places the AI length read at `800BEC40`, then all nine frame functions at `800BEC50..800BF31F`, with 16 read-only bytes at `800EEDF0`. The 1,760 text bytes include the four zeros before the frame object. `func_800BEC50` and `func_800BED90` each consist of a return and an empty delay slot. `800BED98` would be eight bytes off the alignment of a new object.
 
-guess: `800BEC50` is the sample conversion shared by `800BEC58` and the loop in `800BED98`. `800BED90` finds the next player in that loop. Both disappear into their callers at `-O3`. The older layout placed two empty global functions in `synth.c` and two private functions with the actual logic in `frame.c`. Repeating the conversion expression in `800BEC58` instead of calling the helper also matches all nine bodies individually, but puts a load at `800BEC50` in the IDO link. Exchanging the two helpers and their positions in the source can give the same linked bytes with different symbol locations. The private-function identities and names are inferences from the callers and file layout.
+guess: `800BEC50` is the sample conversion shared by `800BEC58` and the loop in `800BED98`. `800BED90` finds the next player in that loop. Both disappear into their callers at `-O3`. The older layout placed two empty global functions in `output_left.c` and two private functions with the actual logic in `synth.c`. Repeating the conversion expression in `800BEC58` instead of calling the helper also matches all nine bodies individually, but puts a load at `800BEC50` in the IDO link. Exchanging the two helpers and their positions in the source can give the same linked bytes with different symbol locations. The private-function identities and names are inferences from the callers and file layout.
 
 `python tools/check.py --controls` checks an ignored helper in `filter_init.c` and a pair of invented helpers in `dispatch.c` that would reduce the mask argument to the literal 1. In `tests/inline_units.py` an early return depending on a different argument leaves another fixed value untouched. Overwriting the argument, crossing a call or reentering the call block through a loop invalidates that inference. These diagnostics cover the tested propagation patterns. They cannot establish the exact source of every constant. The same test checks an extra function with and without a call from the event handler model. Selecting only the finished row must give the same result as selecting both rows.
 
@@ -1418,7 +1429,7 @@ sets the output filter at `+0x38`. `800BF0D4` sets the 0x4C-byte auxiliary bus
 at `+0x34`. `800BF124` sets the 0x20-byte main bus at `+0x30`. The save
 filter takes the latter as its source at `800BF294`. `func_800C5D50` accesses
 the effect inside the auxiliary bus and adds it to the main bus. The former
-local driver declaration in `frame.c` named the buses backwards. The driver
+local driver declaration in `synth.c` named the buses backwards. The driver
 ends after `maxOutSamples` at `+0x48`, written at `800BF06C`. The enclosing
 audio manager's index is at `+0x5C`.
 
@@ -1482,7 +1493,7 @@ saved even register.
 
 he 61 functions from `80001E40` through `8000774F` occupy 22,800 bytes
 with alignment. A trial of IDO `ld -r` with `intersection`, `aim`, `sound_task`,
-`sound_driver`, `sound_select` and `sound_request` in that order places all 61
+`sound_driver`, `music` and `sound_play` in that order places all 61
 names correctly. Relocating their text against the individual data mappings
 reproduces all 22,800 bytes. The data sections do not all fit together.
 In particular, their trailing alignment bytes conflict with PAL at
@@ -1522,7 +1533,7 @@ In `sprite.c` the state declarations precede the first function. When they
 follow it IDO emits `D_8018D078` at `8018D070`. The same problem can occur
 when a declaration is first seen as an extern. **guess:** the aligned
 starts at `8001CF50` and `8001CFA0` belong to this unit too. The checked
-`path`, `sprite`, `emit`, `terrain` link places 27 functions in 19,168 bytes.
+`path`, `sprite`, `stars`, `terrain` link places 27 functions in 19,168 bytes.
 The trace routines stay with the particle routines, the target initialization
 with the target handlers, and the screen rectangle with its object renderer.
 These file names and boundaries are reconstructions. The link proves the
@@ -1550,12 +1561,12 @@ immediately follow code. The first belongs with SP task setup and the last
 two with controller initialization. Eight zero bytes precede `800C4580`.
 The block writer and its helper at `800C47A4` then link at the right addresses.
 Where both a join and a split work, the file boundary is a guess. Examples
-include `800C2640` adjoining `pak_probe.c`, `800C4180` adjoining `pfs.c`
-and `800C4A60` adjoining `priority.c`. The index records one choice.
+include `800C2640` adjoining `pak_probe.c`, `800C4180` adjoining `pak_id.c`
+and `800C4A60` adjoining `message_send_front.c`. The index records one choice.
 
 `queue.c` sits between objects with data at `800E90D0` and `800E90E0`.
 It cannot contribute the 24 bytes at `800E9AD0` in that order. **guess:**
-the initial thread lists belong with `800C4C20` in `thread_queue.c`.
+the initial thread lists belong with `800C4C20` in `thread_queue_remove.c`.
 They follow the 2,240 bytes of video modes at `800E9210`. Another unit
 between those modes and the exception handler could own the lists. The
 event registration unit contributes `800C0950` and the 16 slots at
@@ -1616,7 +1627,7 @@ marks the boundary between the two arrays. `tests/os_assembly.py`
 checks their file, addresses and sizes, walks all 256 pending masks
 and changes both tables independently.
 
-`D_800C54C8` in `src/os/thread.c` is the return PC of a new thread.
+`threadReturned` in `src/os/thread.c`, 0x800C54C8, is the return PC of a new thread.
 It labels the last eight bytes of `func_800C5388`. The checker verifies
 the global interior label and requires the `threadReturn` model.
 The reconstructed ELF preserves the zero-size label and gives the
@@ -1625,7 +1636,7 @@ eight bytes to the dispatcher once.
 `python tools/check.py --link` also assembles the OS files for IDO.
 The relocatable links include `80000450..80001270`, `800AEC60..800C9A40`
 and `800C9A80..800CEE60`, with exclusive ends. The link beginning with
-`train_troop.c` covers 298 functions in 110,048 bytes. IDO keeps the
+`train_trooper.c` covers 298 functions in 110,048 bytes. IDO keeps the
 name `sqrtf` in an object even where it replaces the call by the instruction.
 Only references present in the relocatable output require an address.
 After `pi_io.c`, 76 zero bytes precede `bzero`. Normal 16-byte alignment
@@ -1662,7 +1673,7 @@ references to the following two ranges.
 
 * The floats 120.0, 200.0 and -1.0 at `800E3024` follow the statics of
   `func_80098540`. The next object cannot begin before `800E3030`.
-  `D_800E2F74` in `src/vehicle_system.c` has the same three values, and the
+  `D_800E2F74` in `src/speeder.c` has the same three values, and the
   speeder's drawing function passes them to `func_800BA5C8` as distances.
   **guess:** they are such a list for the fighter, whose drawing function
   `func_8009CE44` does not call that routine. Defined in front of it, IDO
@@ -1684,15 +1695,15 @@ bounds are established. Shortening this storage to 12 bytes moves
 address in the private symbol name. The 16 BSS bytes are absent from
 the loaded file image.
 
-`python tools/check.py --link` links `ship_system.c` with `target_actor.c`
-and `texture_update.c`. The 80-byte string prefix and the numeric constants
+`python tools/check.py --link` links `ship.c` with `target.c`
+and `texture_anim.c`. The 80-byte string prefix and the numeric constants
 form one contiguous read-only section. The writable data precedes it in
 PAL, so a final `-N` link cannot place both.
 
 `D_8018FF88` and the two floats behind it are defined after
 `func_80093A1C`. Declaring the first before that function places it
 at `8018FF68`, ahead of the four inferred floats. As statics of `func_8009AE38` they
-change its code. `python tools/check.py --draft src/ship_system.c` checks
+change its code. `python tools/check.py --draft src/ship.c` checks
 the place.
 
 ## Geometry object and interrupt order
@@ -1709,7 +1720,7 @@ Even a cut at `mat4Copy` on `8000F380` would move the next constant
 from `800EA1B8` to `800EA1C0`. **guess:** the related functions form
 one source unit, `geometry.c`. Cuts at `8000EC80` and `80010EC0` are
 also consistent with alignment of both code and literals.
-`python tools/check.py --link` links the whole group with `node_state.c`.
+`python tools/check.py --link` links the whole group with `level_state.c`.
 `tests/geometry.py` takes both code and constants from the verified ELF.
 
 `python tools/check.py --cpu` varies all 256 pending interrupt masks,
@@ -1755,7 +1766,7 @@ The test rejects a changed width or an omitted height.
 
 `python tools/check.py --link` places the objects from 80017B50 to
 8001BD50 in 16,896 bytes, 59 functions. **guess:** the cut at 80019680
-leaves two complete units after `lookup.c`. The five entries from 80019120
+leaves two complete units after `area.c`. The five entries from 80019120
 end at the same place that the first matrix lookup starts. The first
 unit's BSS ends at 80116F98 and IDO rounds that to 80116FA0. A pointer
 in 800D5B8C makes this the first bank in the next unit. The loader's
@@ -1860,9 +1871,9 @@ same total length. Only the exact exported objects enter the ELF.
 
 ## Scenery and walker boundaries
 
-`python tools/check.py --link` links `scenery.c`, `parts.c` and `hazards.c`
+`python tools/check.py --link` links `box.c`, `atst.c` and `ship_turret.c`
 from 80053F30 through 8005B23F. The walker setup at 80055BE0 takes a
-`Walker *` and reads the list at 800DF878. Its switch starts at 800EC240.
+`Atst *` and reads the list at 800DF878. Its switch starts at 800EC240.
 Combining it with the preceding scenery functions would put that switch
 at 800EC238 and the first walker data four bytes early at 800DF84C.
 Only one entry inside the walker code, 80056E10, starts on a multiple
@@ -1883,7 +1894,7 @@ before `func_800B6FE0`. Its node at offset 178 and aim record at 198
 are the turret and aiming fields of the `Atat` that its callers pass.
 This function and the following walker entry at 800B7064 cannot begin
 two separately aligned objects. The last handler at 800B9180 could
-be separate. **guess:** it stays with the walker, as in `parts.c`.
+be separate. **guess:** it stays with the walker, as in `atst.c`.
 
 `python tools/check.py --link` places the 32 functions from 800AEC60
 to 800B974F in three units. The eight bytes of strings at 800EE950
@@ -1959,7 +1970,7 @@ alignment and 48 are inferred storage. None is loaded from the ELF.
 The HUD strings at 0x800EB160 precede the constant at 0x800EB178 used
 by the first function. The group starts at 0x80029200. **guess:** the
 cut at 0x80030FF0 is a reconstruction. An earlier start for the last
-racer routine's file would move the code. `python tools/check.py --link`
+bike routine's file would move the code. `python tools/check.py --link`
 checks the 36 functions from 0x80029200 through 0x800359EF in two
 placements and the complete 112-function text starting at 0x8001C140
 with separate data origins.
@@ -1967,9 +1978,9 @@ with separate data origins.
 The state of the race occupies 346 bytes from 0x800DDEA8 through
 0x800DE001, including nine restart poses and their sentinel. See the 27
 symbols in `docs/data-units.tsv` and the readers in `bike.c` and
-`racer_move.c`. The code at 0x80029648 also indexes the table at
-0x800DE040. Putting the earlier values in `racer_move.c` would place
-them after this table in IDO's output. **guess:** `racer_state.c`
+`bike_gang.c`. The code at 0x80029648 also indexes the table at
+0x800DE040. Putting the earlier values in `bike_gang.c` would place
+them after this table in IDO's output. **guess:** `bike_state.c`
 separates the shared state of a single original object. A 16-byte
 aligned section cannot start at 0x800DDEA8. The eight preceding zero
 bytes and the 60 bytes from 0x800DE004 to 0x800DE03F stay unassigned.
@@ -1978,8 +1989,8 @@ establishes the original object's beginning.
 
 ## The speeder object
 
-`python tools/check.py --link` checks the 26 functions of `vehicle_system.c`
-between `gun_actor.c` and `ship_system.c`. The nine objects from 0x8007EA90
+`python tools/check.py --link` checks the 26 functions of `speeder.c`
+between `gun_actor.c` and `ship.c`. The nine objects from 0x8007EA90
 through 0x8009E62F span 129,952 text bytes with alignment. The former
 boundary within the initialized data accounts for two bytes of internal
 alignment at 0x800E2F52.
@@ -2011,7 +2022,7 @@ IDO link at their PAL addresses.
 
 ## The player object
 
-The 45 routines in `human_update.c` start at 0x80068C70. The last one ends
+The 45 routines in `human.c` start at 0x80068C70. The last one ends
 four bytes before 0x8007CD30. The literals of `func_8006AD14` and
 `func_8007AC64` at 0x800ECB20 and 0x800ECB64 precede even the constants of
 `func_80068C70` at 0x800ECB70. IDO places an object's strings before its
@@ -2019,7 +2030,7 @@ numeric constants. The resulting section spans 80 bytes of strings and
 2,224 bytes of numeric constants. The initialized data start at 0x800E2220
 and occupy 2,408 bytes. The BSS starts at 0x8018F370 and occupies 1,064 bytes.
 **guess:** one object for the player, followed by one for the 13 routines in
-`info_actor.c`. The addresses also admit cuts at 0x8007CBD0, 0x8007CFD0 and
+`mover.c`. The addresses also admit cuts at 0x8007CBD0, 0x8007CFD0 and
 0x8007D0B0. `python tools/check.py --link` compares the linked code,
 including alignment, from 0x800645C0 through 0x8007EA8F.
 
@@ -2105,8 +2116,8 @@ The entries at 0x8005BD80, 0x800638D0 and 0x800645C0 follow zero
 alignment words. The switch table of `func_8005FEE8` ends just before
 0x800EC88C. The table for `func_80061860` starts at 0x800EC890.
 Putting both routines together moves the latter table four bytes early.
-**guess:** `level_switches.c`, `sequence.c`, `level_events.c` and
-`scene_effect.c` follow the original divisions. A further cut at
+**guess:** `prop.c`, `sequence.c`, `dolly.c` and
+`door_droid.c` follow the original divisions. A further cut at
 0x80063C10 between the door and helper actor callbacks also fits.
 The unused tail of the `sequence.c` object would overlap unmapped
 text at 0x800DFA88. This object remains outside the whole-section link.
@@ -2117,9 +2128,9 @@ The stores at 0x80062508 and 0x80062B18 use 0x800E17CC.
 definitions at offsets 0, 4 and 8 give the same link. The zero words
 have no identified direct readers.
 
-With `python tools/check.py --link`, the 16 objects from `level_events.c`
-through `texture_update.c` give one relocatable link spanning 203
-routines, including the 13 in `info_actor.c`. The following limits are
+With `python tools/check.py --link`, the 16 objects from `dolly.c`
+through `texture_anim.c` give one relocatable link spanning 203
+routines, including the 13 in `mover.c`. The following limits are
 exclusive. IDO rounds each input before placing the next one.
 
 | Section | Start | Limit | Bytes with alignment |
@@ -2178,7 +2189,7 @@ lengths from the input objects. External symbols supply addresses.
   each merged section gets its own origin. All of its pieces must be
   adjacent at their aligned lengths.
 * Aligned pieces can have gaps between them. The separately placed
-  comparison also covers `emit.c`. Its data start at 0x800DDC5C, inside
+  comparison also covers `stars.c`. Its data start at 0x800DDC5C, inside
   a 16-byte block. All rounded bytes are checked at the mapped addresses.
 * The text comparison across missing data covers
   0x80001E40..0x800C9A3F. It requires one
@@ -2229,13 +2240,13 @@ The only direct store to `D_800D5AB0` found in the indexed code is at
 0x80019A3C in `func_800199E4`. The pointer and 12 bytes of alignment
 fit at 0x800D5AB0 between nonzero words at 0x800D5AA4 and 0x800D5AC0.
 The nearest mapped writable sections are in `motion.c` at 0x800D4040
-and `resource_load.c` at 0x800D5B30. In between, `lookup.c` and
-`main_init.c` both fit the section order. **guess:** `lookup.c`
+and `resource_load.c` at 0x800D5B30. In between, `area.c` and
+`main_init.c` both fit the section order. **guess:** `area.c`
 defined the pointer because all eight of its functions operate on area
 records. None reads the head directly. Its former definition in
-`actions.c` would place the pointer before data at 0x800D13B0.
+`area_floor.c` would place the pointer before data at 0x800D13B0.
 `python tools/check.py --link` checks both the single placement of
-`lookup.c` and the new range from `camera.c` through `action_update.c`.
+`area.c` and the new range from `camera.c` through `area_collision.c`.
 
 ### Controller selection, save slots and debug display
 
@@ -2331,8 +2342,8 @@ need separate data placement. Counts exclude alignment and the entry.
 
 | Functions | Files | Obstacle to a final link |
 |---:|---|---|
-| 50 | `sound_task.c`, `sound_select.c`, `sound_request.c`, `savegame.c`, `emit.c`, `tie_flight.c` | Each mapped `.data` start falls inside a 16-byte block. IDO rounds the start up. |
-| 19 | `pak_labels.c`, `menu_options.c`, `sequence.c` | Zero alignment at the end of a section would replace nonzero PAL bytes. |
+| 50 | `sound_task.c`, `music.c`, `sound_play.c`, `save_and_input.c`, `stars.c`, `tie_flight.c` | Each mapped `.data` start falls inside a 16-byte block. IDO rounds the start up. |
+| 19 | `pak_screen.c`, `menu_tables.c`, `sequence.c` | Zero alignment at the end of a section would replace nonzero PAL bytes. |
 | 32 | `rail_hud.c`, `rail_player.c` | Both string prefixes precede both numeric pools in PAL. IDO emits each file's strings and numbers together. |
 
 For the middle row, add the sizes in [the section map](sections.tsv) to
@@ -2345,7 +2356,7 @@ pass a stricter test than their actual layout warrants.
 
 `--link` now requires all 1,179 IDs with their indexed sizes and all
 228 input objects for those routines and their storage. The separate
-entry check accounts for the 229th object. A run restricted to `lookup.c`
+entry check accounts for the 229th object. A run restricted to `area.c`
 alone can pass all eight of its functions. The coverage check rejects
 that run for omitting `func_80000450`. It also checks storage-only
 objects, including the C data shared with the assembled OS routines.
@@ -2357,8 +2368,8 @@ inside a group that could otherwise be resolved through a fixed address.
 references, string alignment, duplicate relocations and signed carries.
 
 **guess:** `sqrtf` is the name of the eight bytes at 0x800BE510.
-`racer_contact.c` calls that address to get the square root of the squared
-contact distance. The corresponding calculation in `scenery.c` uses the
+`block.c` calls that address to get the square root of the squared
+contact distance. The corresponding calculation in `box.c` uses the
 instruction directly under `#pragma intrinsic (sqrtf)`. IDO keeps that
 undefined name even when it emits no reference. The earlier `sqrtFloat`
 name gave identical instructions but left the intrinsic name unresolved
@@ -2407,7 +2418,7 @@ alignment, or where alignment alone cannot explain a gap. In ROM, the
 the full 974,528-byte main program into the 530,704-byte block. These
 counts say nothing about the original source for the other segments.
 
-The [encoder](../tools/lzh.py) reverses `decodeMain` in `boot_main.c`.
+The [encoder](../tools/lzh.py) reverses `decodeHuffmanLzss` in `boot_main.c`.
 A length symbol of 256..313 encodes 3..60 bytes and a coded distance of
 zero selects the preceding byte. History reaches 4,036 bytes back. A
 weight-ordered Huffman tree updates after every literal or length. The
@@ -2436,7 +2447,7 @@ the compressor through the compiled MIPS decoder.
 
 ### A firing offset between two unmapped intervals
 
-`python tools/check.py --draft src/tie_axis.c` checks a three-float
+`python tools/check.py --draft src/tie_muzzle.c` checks a three-float
 offset at 0x800E3078. Its initialized value is (0, 0, -1).
 `func_8009FD98` forms its address five times, with the high halves
 at 0x8009FEF4, 0x8009FF40, 0x8009FF90, 0x800A0608 and 0x800A0788.
@@ -2452,7 +2463,7 @@ instructions to a 16-byte boundary. A cut at 0x800A0810 would leave
 the last function apart from data it uses. The live path data run from
 0x800E319C through 0x800E3253. The 24 bytes at 0x800E3060 and the
 280 bytes at 0x800E3084 around the firing offset stay outside the ELF.
-`tie_axis.c` describes the known object alone. Its location does not
+`tie_muzzle.c` describes the known object alone. Its location does not
 establish an original file boundary.
 
 ### Linking the controller and save routines
@@ -2625,7 +2636,7 @@ size checks against the reference descriptors. The linker must preserve
 the private names and offsets from the input objects, even for variables
 that have no readers.
 
-For example, `src/savegame.c` has a private byte called `alternating`
+For example, `src/save_and_input.c` has a private byte called `alternating`
 at 0x80114908. IDO gives the BSS section the same rounded size whether
 the map assigns 728, 729 or 736 bytes at 0x80114630. Only 729 includes
 the last byte and excludes the alignment. [The standalone tests](../tests/standalone_cases.py)
@@ -2713,7 +2724,7 @@ them. The counts sum to 688,912 bytes. BSS contributes no cartridge bytes.
 | 0x801126A8 to 0x801126D0 | 40 | Channel loop limit and first overlay position. The last four bytes receive the writes described below. |
 | 0x801129A0 to 0x80112D00 | 864 | The position flags end at the limit formed at 0x80019A88. The first camera vector starts at 0x80112D00. |
 | 0x80114909 to 0x80114A10 | 263 | After the save selector, including the live loader stack checked in `tests/startup.py`. The entry sets SP to the top of this interval. |
-| 0x80190018 to 0x80190030 | 24 | The end of `rail_player.c` storage and the start of `troop_motion.c`. |
+| 0x80190018 to 0x80190030 | 24 | The end of `rail_player.c` storage and the start of `trooper.c`. |
 
 Unassigned means the source files have no declaration for the address.
 `tools/sections.py` checks the four intervals and the level boundary in
@@ -2722,7 +2733,7 @@ when `--link` places the other sections independently. A change to the
 last few bytes of a row can still have the same aligned end. Check each
 object against the compiler listing too. In the 24 private BSS objects
 a relocation points into 23. The exception is the unused `D_8018FF68`
-in `ship_system.c`. An unused private object needs an address in its name
+in `ship.c`. An unused private object needs an address in its name
 so the checker can verify its location. For example, shrinking the last
 screen area array and adding an unrelated private variable left the
 section size and every instruction unchanged. `tests/controls.py` checks

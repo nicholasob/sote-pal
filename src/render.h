@@ -3,10 +3,8 @@
 
 #include "gfx.h"
 #include "math/fixed.h"
-#include "screen.h"
-#include "scheduler.h"
 
-/* guess: Fast3D command opcodes and helpers not yet in gfx.h */
+/* Additional command opcodes and fields used by the frame renderer. */
 #define G_MTX 0x01
 #define G_MOVEMEM 0x03
 #define G_DL 0x06
@@ -32,9 +30,7 @@
 #define G_MW_FOG 0x08
 
 #define CYCLE_FILL 3
-#define COLOR_DITHER 6, 2
-#define COLOR_DITHER_BAYER 2
-#define COLOR_DITHER_DISABLE 3
+#define LIGHT_COUNT_ONE 0x80000040  /* G_MW_NUMLIGHT value for 1 directional + 1 ambient light */
 
 #define FULL_SYNC(list) COMMAND(list, FIELD(G_RDPFULLSYNC, 24, 8), 0)
 #define CALL_LIST(list, dl) COMMAND(list, FIELD(G_DL, 24, 8), (unsigned int)(dl))
@@ -60,7 +56,7 @@
 #define PACK_RGBA5551(r, g, b, a) \
     ((((r) << 8) & 0xF800) | (((g) << 3) & 0x7C0) | (((b) >> 2) & 0x3E) | ((a) & 1))
 
-/* guess: N64 Fast3D lighting structures and dynamic frame buffer layout */
+/* Both light commands transfer 16 bytes. The ambient data occupies the first eight bytes of Lights1. */
 typedef struct AmbientLight {
     unsigned char col[3];
     char pad1;
@@ -95,58 +91,56 @@ typedef struct Dynamic {
     FixedMat4 identity;         /* 0x080 */
     FixedMat4 viewProjection;   /* 0x0C0 */
     char unk100[0x40];          /* guess: additional matrix/state */
-    unsigned short perspNorm;   /* 0x140, guess: perspective normalization */
+    unsigned short perspNorm;   /* 0x140, copied from View.wScale for SET_PERSP_NORM */
     char pad142[6];
     Gfx glist[10000];           /* 0x148, total Dynamic size 0x139C8 */
 } Dynamic;
 
-/* guess: shared graphics/render globals */
-extern int D_800D3E9C;
-extern int D_800D3EA0;
-extern unsigned char D_800D5B50;
-extern unsigned char D_800D5B54;
-extern Dynamic *D_800D5B8C;
-extern unsigned char D_800DE124;
-extern Lights1 D_800E8F10;
-extern int D_800E8F28;
-extern short D_800E8F2C[4];
-extern short D_800E8F34[3];
-extern LightDirection D_800E8F44;
-extern short D_800E8F50[4];
-extern short D_800E8F58;
-extern short D_800E8F5C;
-extern Dynamic D_80116FA0[2];
-extern unsigned char D_8013E4E8;
-extern unsigned char D_8013E4E9;
-extern void *D_8013E514;
-extern unsigned int D_8018D0A0;
-extern int D_8018D0A4;
-extern Gfx *D_801945F8;
-extern short D_80194600[3];
-extern int D_80194608;
-extern int D_8019460C;
+extern int gSignalProcessorClaimed;
+extern int gDisplayProcessorClaimed;
+extern unsigned char gNoFog;
+extern Dynamic *gRenderBank;
+extern unsigned char gScreenBlackFrames; /* frames for which the screen stays black and its pictures are cleared */
+extern Lights1 gRenderLight;
+extern int gRenderTaskAwaited;
+extern short gAmbientLightColor[4];
+extern short gDirectLightColor[3];
+extern LightDirection gLightDirection;
+extern short gBackgroundColor[4];
+extern short gFogNear;
+extern short gFogFar;
+extern Dynamic gRenderBanks[2];
+extern unsigned char gFrameBufferIndex;
+extern unsigned char gRenderBankIndex;
+extern void *gFrameBuffer;
+extern unsigned int gStarDrawCycles;    /* ticks spent in the most recent starsDraw call */
+extern int gGraphicsBusy;
+extern Gfx *gDisplayList;
+extern short gFogColor[3];
+extern int gRenderSettingsLocked;
+extern int gRenderGeometryMode;
 
-short *func_80019680(int handle);
-short *func_800196A4(int handle);
-void func_800BB5F8(void);
-void func_800BB648(void);
-void func_800BB670(short flag);
-void func_800BB704(int count);
-void func_800BB720(void);
-void func_800BB848(void);
+short *matrixGetMoving(int handle);
+short *matrixGetStatic(int handle);
+void frameSelectBuffers(void);
+void renderResetSegment(void);
+void renderSetupTask(short keepMicrocode);
+void frameSetBlankCount(int count);
+void frameSwapBuffers(void);
+void renderEmitViewState(void);
 
-void func_800BBB48(float minRange, float maxRange);
-int func_800BBB5C(float distSq, float factor);
-void func_800BBBA8(int near, int far, int r, int g, int b);
-void func_800BBBE4(int numLights, float *ambient, float *diffuse, float *dir);
-void func_800BBD20(int r, int g, int b);
-void func_800BBD4C(void);
-void func_800BBDD0(void);
+void soundSetRange(float minRange, float maxRange);
+int viewReaches(float distSq, float factor);
+void fogSet(int near, int far, int r, int g, int b);
+void lightSet(int numLights, float *ambient, float *diffuse, float *dir);
+void backgroundSetColor(int r, int g, int b);
+void renderDrawScene(void);
+void renderExtraPass(void);
 
-void func_800BBDD8(void);
-void func_800BBF28(int skipClear);
-void func_800BC260(short taskFlag, int wait);
-void func_800BC3D0(void);
-void func_800BC4B0(void);
+void renderBeginList(void);
+void renderClearBuffers(int skipClear);
+void renderSubmitList(short keepMicrocode, int wait);
+void renderFrameStart(void);
+void renderFrameFinish(void);
 
 #endif

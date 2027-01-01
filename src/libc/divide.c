@@ -1,6 +1,7 @@
 #include "routines.h"
 
-lldiv_t func_800CECD0(long long numerator, long long denominator)
+/* Divides two 64-bit integers. The correction of the remainder is right only for a positive divisor. */
+lldiv_t divideWide(long long numerator, long long denominator)
 {
     lldiv_t result;
 
@@ -13,7 +14,8 @@ lldiv_t func_800CECD0(long long numerator, long long denominator)
     return result;
 }
 
-ldiv_t func_800CEDD0(long numerator, long denominator)
+/* The same for two 32-bit integers. */
+ldiv_t divideWord(long numerator, long denominator)
 {
     ldiv_t result;
 

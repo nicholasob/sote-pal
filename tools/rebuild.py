@@ -6,8 +6,8 @@ import os
 import struct
 import tempfile
 
-from elftools.elf.elffile import ELFFile
 from rom import BOOT, MAIN_END, RAM_END, output_path
+from variables import ELFFile, source_name
 
 
 # ELF32, big endian. Each run of known bytes has its own load range. No range
@@ -120,7 +120,7 @@ def symbol_rows(selected, sections):
     private, exported = defaultdict(list), []
     for file, obj in object_rows(selected, sections):
         target = private[file] if obj.local else exported
-        target.append((obj.name, obj.address, obj.size, 1 if obj.local else 0x11, obj.section))
+        target.append((source_name(obj.name), obj.address, obj.size, 1 if obj.local else 0x11, obj.section))
     for r in selected:
         item = r.item
         target = private[item.file] if r.private else exported
@@ -128,7 +128,7 @@ def symbol_rows(selected, sections):
         for name, addr in r.labels:
             if not r.assembly or not item.address < addr < item.address + item.size or addr % 4:
                 raise ValueError(f"invalid interior entry {name}")
-            exported.append((name, addr, 0, 0x10, ".text"))
+            exported.append((source_name(name), addr, 0, 0x10, ".text"))
     if len({name for name, *_ in exported}) != len(exported):
         raise ValueError("duplicate global ELF symbol")
     local = []
@@ -154,8 +154,7 @@ def entry_point(selected):
     start, = (r for r in selected if r.item.symbol == "__start")
     if not start.assembly or start.item.address != BOOT or start.item.size != 20:
         raise ValueError("invalid assembler entry")
-    return BOOT if any(r.item.symbol == "loadMain" and r.item.address == 0x800010C0
-                       for r in selected) else 0
+    return BOOT if any(r.item.address == 0x800010C0 for r in selected) else 0
 
 
 def build_elf(results, sections):
@@ -324,7 +323,7 @@ def load_elf(data, results, mapping):
         binding = "STB_LOCAL" if info < 16 else "STB_GLOBAL"
         tag = SYMBOL_TYPES[info & 15]
         index = symbol["st_shndx"]
-        if (symbol.name != name or symbol["st_value"] != address or symbol["st_size"] != size
+        if (symbol.source != name or symbol["st_value"] != address or symbol["st_size"] != size
                 or data[table["sh_offset"] + i * SYMBOL.size + 13] != 0  # all of st_other
                 or symbol["st_info"]["bind"] != binding or symbol["st_info"]["type"] != tag):
             raise ValueError(f"incorrect rebuilt symbol {name}")

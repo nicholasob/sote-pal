@@ -1,14 +1,14 @@
 #ifndef SOTE_RAIL_PLAYER_H
 #define SOTE_RAIL_PLAYER_H
 
-#include "actor.h"
+#include "actor_lists.h"
 #include "area.h"
 #include "motion.h"
 #include "weapon.h"
 
 /*
  * The player on the hover train, an actor of the kind 'HumT' (0x26C bytes).
- * guess: all names and layout reconstructions from the HUD, actions and movement.
+ * guess: the layout, from the HUD, actions and movement.
  */
 #define RAIL_WEAPONS 6
 #define RAIL_SCALE 0.1f
@@ -28,30 +28,30 @@ typedef struct Rider {
     float unk78;                /* 0x78 */
     int unk7C;                  /* 0x7C */
     float unk80;                /* 0x80 */
-    float unk84;                /* 0x84, height above ground */
-    float height;               /* 0x88, predicted height */
+    float groundHeight;         /* 0x84, height above ground */
+    float predictedHeight;      /* 0x88, ground clearance after one step at the current vertical speed */
     float unk8C;                /* 0x8C */
     Vec3 angles;                /* 0x90 */
     Vec3 velocity;              /* 0x9C */
     Vec3 spin;                  /* 0xA8 */
-    float health;               /* 0xB4, D_800E6814 when full */
+    float health;               /* 0xB4, gRailPlayerMaxHealth when full */
     short weapon;               /* 0xB8 */
     short unkBA;                /* 0xBA */
     float unkBC;                /* 0xBC */
     float ammo[RAIL_WEAPONS];   /* 0xC0 */
-    float weaponTime;           /* 0xD8 */
-    float unkDC;                /* 0xDC */
-    float crouch;               /* 0xE0 */
-    float shieldTime;           /* 0xE4 */
+    float weaponTime;           /* 0xD8, seconds since the last attempt to fire */
+    float unkDC;                /* 0xDC, set to 0.5 on jump and read only to count down */
+    float crouch;               /* 0xE0, ramps up to 0.4 while crouching and back down while rising */
+    float shieldTime;           /* 0xE4, seconds remaining of RAIL_SHIELDED */
     float unkE8;                /* 0xE8 */
     float unkEC;                /* 0xEC */
-    Vec3 lastMove;              /* 0xF0 */
-    int car;                    /* 0xFC, checkpoint car index */
-    int currentCar;             /* 0x100, train car currently under player, or -1 */
+    Vec3 lastMove;              /* 0xF0, last displacement from the car, used on stepping off */
+    int car;                    /* 0xFC, checkpoint car index (or 23 once the final train launches) */
+    int currentCar;             /* 0x100, train car currently under player, or RAIL_NO_CAR */
     Vec3 headAngles;            /* 0x104 */
     Vec3 bodyAngles;            /* 0x110 */
     Mat4 look;                  /* 0x11C, row 3 is the eye position */
-    Mat4 aim;                   /* 0x15C, upper body and weapon */
+    Mat4 aim;                   /* 0x15C, place and direction of the weapon */
     Node *node;                 /* 0x19C */
     Motion motion;              /* 0x1A0 */
     Vec3 lookAngles;            /* 0x1BC */
@@ -66,86 +66,83 @@ typedef struct Rider {
     Node *shadow;               /* 0x268 */
 } Rider;                   /* 0x26C bytes */
 
-/* Bits of Rider.flags. guess: names parallel the on-foot flags. */
-#define RAIL_JUMPS 0x1
-#define RAIL_LEAPS 0x2
-#define RAIL_IN_JUMP 0x4
-#define RAIL_SHIELDED 0x8
-#define RAIL_HURT 0x10
-#define RAIL_CARRIED 0x400
-#define RAIL_CROUCHES 0x800
-#define RAIL_FIRES 0x1000
-#define RAIL_ALL_WEAPONS 0x3E000
-#define RAIL_OPENS 0x40000
-#define RAIL_TOUCHES 0x100000
-#define RAIL_IN_AIR 0x2000000
-#define RAIL_LANDED 0x4000000
-#define RAIL_FELL 0x8000000
+/* Bits of Rider.flags, named like those on foot. */
+#define RAIL_JUMPS 0x1          /* jump requested this frame */
+#define RAIL_LEAPS 0x2          /* in jump windup waiting for liftoff frame */
+#define RAIL_IN_JUMP 0x4        /* airborne from a jump or above ground */
+#define RAIL_SHIELDED 0x8       /* only damage from 100000 on hurts, such as the fall to the track; health shows blue */
+#define RAIL_HURT 0x10          /* was hit in this frame, also with a shield; raises the gun */
+#define RAIL_CARRIED 0x400      /* airborne with train car velocity added */
+#define RAIL_HOLDS_FIRE 0x800   /* fire button is held */
+#define RAIL_FIRES 0x1000       /* fire triggered, handled in late update */
+#define RAIL_ALL_WEAPONS 0x3E000 /* same mask as HUMAN_ALL_WEAPONS. No train weapon selection reads it. */
+#define RAIL_OPENS 0x40000      /* plays HUMAN_ACTION_USE_2; never set on the train */
+#define RAIL_TOUCHES 0x100000   /* overlapping another actor */
+#define RAIL_IN_AIR 0x2000000   /* not in ground contact */
+#define RAIL_LANDED 0x4000000   /* set on contact and cleared after rising more than 0.02 above the ground */
+#define RAIL_FELL 0x8000000     /* dropped off a car onto the lethal trackbed */
+
+/* No car below the player. The last car keeps its previous index when contact is lost. */
+#define RAIL_NO_CAR -1
 
 /*
  * PAL uses the same base as the on-foot weapon table but takes 16-byte
  * steps on the train. See 800A5784 and 800AA904. The on-foot step is
  * 12 bytes at 8006B588..8006B590.
  */
-#define RAIL_WEAPON(index) (*(Weapon *)((char *)D_800E27B8 + (index) * 0x10))
+#define RAIL_WEAPON(index) (*(Weapon *)((char *)gWeapons + (index) * 0x10))
 
-extern ActorList D_80114558;    /* 'HumT' */
-extern Actor *D_80114580;       /* array of 'HumT' actors */
-#define RAIL_PLAYER(index) ((Rider *)((char *)D_80114580 + (index) * sizeof(Rider)))
+#define RAIL_PLAYER(index) ((Rider *)((char *)gRailPlayers + (index) * sizeof(Rider)))
 
-/* D_8018FFF8 and D_8018FFFC, how the player is seen */
-#define RAIL_VIEW_FRONT 0       /* camera 4 */
-#define RAIL_VIEW_BEHIND 1      /* camera 7 */
-#define RAIL_VIEW_NEAR 2        /* camera 6 */
+/* gRailPlayerView and gRailPlayerRespawnView, how the player is seen */
+#define RAIL_VIEW_EYES 0        /* CAMERA_EYES */
+#define RAIL_VIEW_BEHIND 1      /* CAMERA_BEHIND */
+#define RAIL_VIEW_NEAR 2        /* CAMERA_NEAR */
 
-#define CAMERA_START 3
-#define CAMERA_FRONT 4
-#define CAMERA_NEAR 6
-#define CAMERA_BEHIND 7
-
-extern Mat4 D_8018FFB8;         /* the near camera */
-extern int D_8018FFF8;          /* how the player is seen */
-extern int D_800E6850;          /* frames since something stands in the way of the near camera */
-extern int D_800E6CBC;          /* the train goes too fast */
-extern float D_800E6814;        /* full health */
-extern float D_800E6818;        /* time left of the flash after a hit */
-extern float D_800E681C;        /* time left until the player starts again */
+extern Mat4 gRailNearCamera;
+extern int gRailPlayerView;             /* how the player is seen (RAIL_VIEW_*) */
+extern int gRailCameraBlockedFrames;    /* frames in a row without a free view from the near camera, starts at 10 */
+extern int gTrainTurning;               /* nonzero while the current car banks past 3.4 degrees */
+extern float gRailPlayerMaxHealth;      /* full health */
+extern float gRailPlayerHitFlashTime;   /* time left of the flash after a hit */
+extern float gRailPlayerRespawnTime;    /* time left until the player starts again */
+extern float gRailCameraDistance;       /* base dolly distance before aim adjustments and scaling by RAIL_SCALE */
 
 /* rail_hud.c */
-void func_800A50D0(Rider *rider, float up, float back);
-void func_800A5358(Rider *rider);
-void func_800A5468(Rider *rider, int unused);
-void func_800A682C(const char *text);
-void func_800A68F0(Rider *rider);
-void func_800A6A1C(Rider *rider);
-void func_800A6B54(int unused0, int unused1);
+void railPlayerPlaceNearCamera(Rider *rider, float up, float back);
+void railPlayerUpdateNearCamera(Rider *rider);
+void railPlayerUpdateDisplay(Rider *rider, int unused);
+void railPlayerShowMessage(const char *text);
+void railPlayerSetLighting(Rider *rider);
+void railPlayerUpdateEffects(Rider *rider);
+void railPlayerCycleWeapon(int unused0, int unused1);
 
 /* rail_player.c */
-void func_800A6B60(int unused0, int unused1);
-void func_800A6EE4(Rider *rider, int flags);
-void func_800A84FC(void);
-void func_800A8780(float duration);
-void func_800A87F0(float duration);
-void func_800A886C(Rider *rider);
-void func_800A88D0(Rider *rider);
+void railPlayerSetWeapon(int unused0, int unused1);
+void railPlayerAim(Rider *rider, int unused);
+void railPlayerUpdateEnding(void);
+void railPlayerSetEyesView(float duration);
+void railPlayerSetBehindView(float duration);
+void railPlayerSetNearView(Rider *rider);
+void railPlayerUpdate(Rider *rider);
 
 /* Actions and car events */
-void func_800AA0E8(int index, int mode);
-void func_800AA2A4(Rider *player, int unused);
-void func_800AA348(Rider *player, float damage, int unused);
-void func_800AA5EC(int index);
-void func_800AA638(int index);
-void func_800AAAE0(Rider *player);
-void func_800AACF0(int firstCar, int targetCar, float speed);
-void func_800AAEBC(int car, Rider *player);
-void func_800AAF3C(int car, int messageKind, int value);
-void func_800AAF80(int eventId);
-void func_800AB56C(Rider *player);
-void func_800AB594(Rider *player);
-int func_800AB5D4(int car);
+void railPlayerApplyCheat(int index, int mode);
+void railPlayerFallToDeath(Rider *player, int unused);
+void railPlayerDamage(Rider *player, float damage, int unused);
+void railPlayerRequestJump(int index);
+void railPlayerFire(int index);
+void railPlayerResetToCheckpoint(Rider *player);
+void trainUncoupleCars(int firstCar, int targetCar, float speed);
+void railPlayerStartFinalRun(int car, Rider *player);
+void trainSendValue(int car, int messageKind, int value);
+void railPlayerEnterArea(int areaId);
+void railPlayerRespawn(Rider *player);
+void railPlayerTeleportToNextCheckpoint(Rider *player);
+int trainCarIsStopped(int car);
 
 /* Late update and drawing */
-void func_800AB63C(Rider *player);
-void func_800AE630(Rider *player);
+void railPlayerUpdateLate(Rider *player);
+void railPlayerDraw(Rider *player);
 
 #endif

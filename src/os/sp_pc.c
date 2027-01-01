@@ -3,7 +3,8 @@
 /* guess: file name. The surrounding alignment separates this function. */
 #define SP_STATUS_HALT 0x001
 
-int func_800C9E50(unsigned int pc)
+/* Sets the signal processor program counter while halted, returning -1 if running. */
+int coprocessorSetProgramCounter(unsigned int pc)
 {
     register unsigned int status = SP_STATUS_REG;
 

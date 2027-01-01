@@ -6,7 +6,7 @@
 /* Commands used to initialize the geometry and rasterization modes. */
 #define G_CLEARGEOMETRYMODE 0xB6
 #define G_SETGEOMETRYMODE 0xB7
-#define G_NOOP 0xC0             /* guess: no operation */
+#define G_NOOP 0xC0             /* no operation */
 
 /* RSP geometry mode bits. */
 #define G_ZBUFFER 0x1

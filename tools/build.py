@@ -20,7 +20,7 @@ try:
     import ido_order
     from ido_linker import external_addresses, link_objects, linker_path
     from sections import DATA_NAME, bss_layout
-    from elftools.elf.elffile import ELFFile
+    from variables import ELFFile, check_sources as check_names
 except ImportError as error:
     if __name__ != "__main__":
         raise
@@ -73,6 +73,7 @@ def ordered_files(code, sections):
 def inventory():
     """Only addresses, lengths and names come from the project tables."""
     items, symbols = check.inventory(table("items"))
+    check_names()
     asm, units = assembly.inventory(items, table("assembly"))
     sections = {}
     for row in table("sections"):

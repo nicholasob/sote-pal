@@ -3,8 +3,8 @@ from io import BytesIO
 from pathlib import Path
 import re
 
-from elftools.elf.elffile import ELFFile
 from rom import BUILD, ROOT
+from variables import ELFFile, source_name
 
 
 def linker_path(tool):
@@ -44,6 +44,7 @@ def link_objects(check, tool, objects, imports=None, bases=None, entry=None):
             for name, value in sorted(imports.items()):
                 if not re.fullmatch(r"[a-zA-Z_]\w*", name):
                     raise ValueError(f"invalid import {name}")
+                name = source_name(name)  # the objects contain what the sources say
                 lines.extend((f".globl {name}", f"{name} = 0x{value:08X}"))
             src, obj = root / "extern.s", root / "extern.o"
             src.write_text("\n".join(lines) + "\n", encoding="ascii", newline="\n")

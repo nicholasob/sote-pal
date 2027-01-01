@@ -1,13 +1,27 @@
+#include "actor_kinds.h"
+#include "actor_lists.h"
+#include "aim_work.h"
 #include "angles.h"
-#include "robot.h"
-#include "scene.h"
-#include "turret.h"
+#include "atst.h"
+#include "frame_time.h"
 #include "impact.h"
+#include "level_state.h"
+#include "message_kinds.h"
+#include "particle_spawn.h"
+#include "scene.h"
+#include "ship.h"
+#include "shot.h"
+#include "sound_driver.h"
+#include "sound_ids.h"
+#include "speeder.h"
+#include "terrain.h"
+#include "trace.h"
+#include "transform.h"
 
 /*
- * The probe robots, actors of the kind 'PRBT'. A large one with PROBE_LARGE stands in space and
- * is an enemy of the ship 'Stft'. The others hover between three places and fire at the speeder.
- * guess: all names here.
+ * Probe droids, actors of the kind 'PRBT'. Small probes on Hoth hover between three places and fire
+ * at the speeder and rebel guns. Large ones (PROBE_LARGE) are the Skyhook's outer turrets, moving
+ * inside as reactor cores once destroyed (PROBE_TURRET_LOST).
  */
 
 #define PROBE_OFF 0
@@ -19,7 +33,7 @@
 #define PROBE_GONE 6
 
 /* Probe.options */
-#define PROBE_NOT_MOVED 1       /* guess */
+#define PROBE_NOT_MOVED 1       /* stays where it is, as the four of the Skyhook do */
 #define PROBE_LARGE 8
 #define PROBE_TURRET_LOST 0x10
 #define PROBE_CORE_LOST 0x20
@@ -61,36 +75,33 @@ typedef struct Probe {
     Vec3 places[3];             /* 0x1A8 */
     float reach;                /* 0x1CC, how near it gets to a place */
     int place;                  /* 0x1D0 */
-    Vec3 sparkPlaces[4];        /* 0x1D4 */
+    Vec3 sparkVelocities[4];    /* 0x1D4 */
     int sparks[4];              /* 0x204 */
 } Probe;
 
 /* times between shots */
-float D_800E2BB0[PROBE_FIRE_STEPS] = { 0.4f, 0.1f, 0.3f, 0.25f, 0.15f, 0.4f, 0.2f, 0.2f, 0.3f };
+float gProbeFireDelays[PROBE_FIRE_STEPS] = { 0.4f, 0.1f, 0.3f, 0.25f, 0.15f, 0.4f, 0.2f, 0.2f, 0.3f };
 /* Kinds of targets. The search stops at the first 0. guess: the size, nothing uses the last three words. */
-int D_800E2BD4[6] = { 'Spdr', 'rbgn' };
-float D_800E2BEC = 0.0f;        /* until the next warning */
-float D_800E2BF0 = 0.0f;        /* goes from 9 to 0, a sound in the first half */
-extern int D_800E2C98;          /* enemies left */
-extern int D_800E2F98;
-extern float D_800E3008;
-extern ActorList D_801141F8;    /* 'PRBT' */
+int gProbeTargetKinds[6] = { KIND_SPEEDER, KIND_GUN };
+/* Time until the next SOUND_PROBE_WARNING. Every probe counts it down in each frame, so it starts at 1.2 seconds
+ * times their number. */
+float gProbeWarningTime = 0.0f;
+/* Counts from 9 to 0. Every probe takes its part off in each frame. The small ones hum while it is above 5. */
+float gProbeHumTime = 0.0f;
 
-float func_800201F4(float x, float y, Vec3 normal, Vec3 slope, short kind);
-
-/* Finds the target that is best in front. */
-void func_80082330(Probe *probe)
+/* Finds the nearest target within PROBE_RANGE in any direction. */
+void probeFindTarget(Probe *probe)
 {
     TargetSearch search;
 
-    mat4GetRow3(probe->matrix, 3, search.position);
-    mat4GetRow3(probe->matrix, 1, search.forward);
+    mat4GetRowVec3(probe->matrix, 3, search.position);
+    mat4GetRowVec3(probe->matrix, 1, search.forward);
     vec3AddScaled(search.start, search.position, 3.0f, search.forward);
-    func_80004E28(&probe->aim, (Target *)probe, search.start, D_800E2BD4, PROBE_RANGE, -1.0f);
+    aimFind(&probe->aim, (Target *)probe, search.start, gProbeTargetKinds, PROBE_RANGE, -1.0f);
 }
 
 /* Lets a probe go over to another state. */
-void func_800823B4(Probe *probe, int state)
+void probeSetState(Probe *probe, int state)
 {
     Vec3 point;
 
@@ -107,7 +118,7 @@ void func_800823B4(Probe *probe, int state)
     const double blastMin = 4.0;
     const int sparkCount = 4;
     const float sparkSpeed = 50.0f;
-    const int fallSound = 72, fallPriority = 6;
+    const int fallSound = SOUND_EXPLOSION, fallPriority = 6;
     const double pitchMin = 1.0, pitchSpan = 1.5 - 1.0;
     const int fallVolume = 32000;
     float size, pitch;
@@ -115,11 +126,11 @@ void func_800823B4(Probe *probe, int state)
     probe->state = state;
     switch (state) {
     case PROBE_OFF:
-        MAKE_HARMLESS(probe);
+        MAKE_UNTOUCHABLE(probe);
         vec3Set(probe->pose.position, offMap, offMap, offMap);
         vec3Set(probe->pose.angles, 0.0f, 0.0f, 0.0f);
-        func_80010B54(probe->matrix, &probe->pose);
-        func_80010AF8(probe->heading, probe->pose.angles[0], 0.0f, 0.0f);
+        mat4FromPose(probe->matrix, &probe->pose);
+        mat4FromAngles(probe->heading, probe->pose.angles[0], 0.0f, 0.0f);
         break;
     case PROBE_WAIT:
         MAKE_SOLID(probe);
@@ -133,16 +144,16 @@ void func_800823B4(Probe *probe, int state)
         MAKE_SOLID(probe);
         probe->aim.target = 0;
         probe->timer = 0;
-        func_80082330(probe);
+        probeFindTarget(probe);
         break;
     case PROBE_FIRE:
         MAKE_SOLID(probe);
         probe->timer = 0;
         probe->step = 0;
-        probe->fireTime = D_800E2BB0[0];
+        probe->fireTime = gProbeFireDelays[0];
         break;
     case PROBE_FALL:
-        MAKE_HARMLESS(probe);
+        MAKE_UNTOUCHABLE(probe);
         probe->aim.target = 0;
         probe->timer = 0;
         probe->step = fallFrames;
@@ -153,32 +164,32 @@ void func_800823B4(Probe *probe, int state)
             COPY3(point, probe->body[3]);
             SCATTER(point, scatter);
             size = RANDOM() * blastSpread + blastMin;
-            func_80064A0C(point, 0, 0, size);
+            particleAdd(point, 0, PARTICLE_KIND_PUFF, size);
         }
         for (i = 0; i < 1; i++) {
             COPY3(point, probe->body[3]);
             SCATTER(point, scatter);
             SMOKE(point);
         }
-        func_800663D8(probe->sparks, probe->sparkPlaces, sparkCount, 1, probe->timer, sparkSpeed);
+        sparksStart(probe->sparks, probe->sparkVelocities, sparkCount, 1, probe->timer, sparkSpeed);
         pitch = (RANDOM() * pitchSpan + pitchMin) / 4.0;
-        func_800072C0(fallSound, fallPriority, pitch, fallVolume, 0);
+        soundPlay(fallSound, fallPriority, pitch, fallVolume, 0);
         KILL(probe);
         break;
     case PROBE_GONE:
-        MAKE_HARMLESS(probe);
+        MAKE_UNTOUCHABLE(probe);
         if (probe->shadow != 0) {
             HIDE_NODE(probe->shadow);
         }
         KILL(probe);
-        func_800823B4(probe, PROBE_OFF);
-        D_800E2C98--;
+        probeSetState(probe, PROBE_OFF);
+        gEnemiesLeft--;
         break;
     }
 }
 
 /* Turns a probe towards its target. */
-void func_800829C0(Probe *probe)
+void probeAim(Probe *probe)
 {
     AimPositions aim;
     /* guess: the same matrix row pointers and turn intermediates in both robots. */
@@ -195,17 +206,18 @@ void func_800829C0(Probe *probe)
     float *axis;
     float elapsed;
 
-    elapsed = D_80190068;
+    elapsed = gFrameSeconds;
     if (elapsed > 0.1f) {
         elapsed = 0.1f;
     }
-    mat4GetRow3(probe->matrix, 3, aim.position);
-    mat4GetRow3(probe->matrix, 1, aim.forward);
+    mat4GetRowVec3(probe->matrix, 3, aim.position);
+    mat4GetRowVec3(probe->matrix, 1, aim.forward);
     vec3Copy(aim.start, aim.position);
     if (probe->aim.target != 0) {
-        mat4GetRow3(probe->aim.target->matrix, 3, aim.targetPosition);
+        mat4GetRowVec3(probe->aim.target->matrix, 3, aim.targetPosition);
         if (probe->aim.target->kind == KIND_SPEEDER) {
-            vec3AddScaled(aim.targetPosition, aim.targetPosition, probe->aim.distance * 0.19f, probe->aim.target->matrix[1]);
+            vec3AddScaled(aim.targetPosition, aim.targetPosition, probe->aim.distance * 0.19f,
+                          probe->aim.target->matrix[1]);
         }
         aim.targetPosition[2] += probe->aim.target->bottom + (probe->aim.target->top - probe->aim.target->bottom) / 2;
         SUBTRACT3(aim.toTarget, aim.targetPosition, aim.start);
@@ -256,21 +268,15 @@ void func_800829C0(Probe *probe)
     vertical[2] = 1.0f;
 }
 
-/* guess: one expression with commas. The scale is written out for each coordinate, so a random one differs between them,
- * and the three calls in one expression need three temporaries, as in the frame of func_80082CC0. */
-#define ADD_SCALED(out, base, scale, dir) \
-    ((out)[0] = (base)[0] + (scale) * (dir)[0], \
-     (out)[1] = (base)[1] + (scale) * (dir)[1], \
-     (out)[2] = (base)[2] + (scale) * (dir)[2])
-
-/* guess: a large probe behind the far side of its field cannot be hit there and heals. */
+/* True for an outer Skyhook turret (|x| > 2000): heals over time and takes blaster shots.
+ * Once destroyed it moves inside (|x| <= 2000) as a reactor core damaged only by blasts. */
 #define IS_FAR_OUT(probe) \
     (((probe)->matrix[3][0] > 2000.0f || (probe)->matrix[3][0] < -2000.0f) && ((probe)->options & PROBE_LARGE))
 
 #define MAX_HEALTH() ((DIFFICULTY - 1) * 10.0f + 30.0f)
 
 #define HEAL(probe) \
-    (probe)->health += (5.0f + 2.5f * (DIFFICULTY - 1)) * D_80190068; \
+    (probe)->health += (5.0f + 2.5f * (DIFFICULTY - 1)) * gFrameSeconds; \
     if ((probe)->health > 30.0f + 10.0f * (DIFFICULTY - 1)) { \
         (probe)->health = 30.0f + 10.0f * (DIFFICULTY - 1); \
     }
@@ -278,29 +284,29 @@ void func_800829C0(Probe *probe)
 /* Turns an angle to its goal, but not beyond. */
 #define APPROACH(angle, goal, speed) \
     if (angle < goal) { \
-        angle += (speed) * D_80190068; \
+        angle += (speed) * gFrameSeconds; \
         if (angle > goal) { \
             angle = goal; \
         } \
     } else if (angle > goal) { \
-        angle -= (speed) * D_80190068; \
+        angle -= (speed) * gFrameSeconds; \
         if (angle < goal) { \
             angle = goal; \
         } \
     }
 
-/* The sound of a small probe */
+/* Continuous sound of a small probe while gProbeHumTime is above 5. */
 #define HUM(probe) \
-    if (!((probe)->options & PROBE_LARGE) && D_800E2BF0 > 5.0f) { \
-        func_8000743C(4, 4, 0.25f, 24000, (probe)->matrix[3], 1); \
+    if (!((probe)->options & PROBE_LARGE) && gProbeHumTime > 5.0f) { \
+        soundPlayAt(SOUND_PROBE_HUM, 4, 0.25f, 24000, (probe)->matrix[3], 1); \
     }
 
 /* Looks for a target in every 16th frame. */
 #define LOOK(probe) \
     if (!((probe)->timer & 15)) { \
-        func_80082330(probe); \
+        probeFindTarget(probe); \
         if ((probe)->aim.target != 0) { \
-            func_800823B4(probe, PROBE_AIM); \
+            probeSetState(probe, PROBE_AIM); \
         } \
     }
 
@@ -311,7 +317,7 @@ void func_800829C0(Probe *probe)
     SET_ROW(m, 2, 0.0f, 0.0f, 1.0f, 0.0f); SET_ROW(m, 3, 0.0f, 0.0f, 0.0f, 1.0f)
 
 /* One frame of a probe, before all have moved. */
-void func_80082CC0(Probe *probe)
+void probeUpdate(Probe *probe)
 {
     Mat4 m;
     Mat4 turret;
@@ -331,7 +337,7 @@ void func_80082CC0(Probe *probe)
     Pose beam;
     Vec3 point;
     Vec3 end;
-    int message[16];            /* a DirectedShot. guess: room for the longest message */
+    int message[16];            /* a TargetHealthMessage or a kind. guess: room for the longest message */
     Actor *hit;
     Actor *ship;
     /* guess: the names of these three and of delta. PAL has more locals here than have a visible slot. */
@@ -339,12 +345,13 @@ void func_80082CC0(Probe *probe)
     float size;
     float pitch;
 
-    if (D_800E2BEC > 0.0f) {
-        D_800E2BEC -= D_80190068;
+    /* All probes share the timing of their hum and warning calls. */
+    if (gProbeWarningTime > 0.0f) {
+        gProbeWarningTime -= gFrameSeconds;
     }
-    D_800E2BF0 -= D_80190068;
-    if (D_800E2BF0 <= 0.0f) {
-        D_800E2BF0 = 9.0f;
+    gProbeHumTime -= gFrameSeconds;
+    if (gProbeHumTime <= 0.0f) {
+        gProbeHumTime = 9.0f;
     }
     if (probe->state == PROBE_OFF) {
         return;
@@ -352,6 +359,8 @@ void func_80082CC0(Probe *probe)
     if (probe->aim.target != 0 && IS_DEAD(probe->aim.target)) {
         probe->aim.target = 0;
     }
+
+    /* On the Skyhook the same actor serves first as an outer turret and then as a reactor core. */
     if (probe->options & PROBE_LARGE) {
         if (probe->hitRadius != 50.0f) {
             probe->radius = 50.0f;
@@ -366,35 +375,37 @@ void func_80082CC0(Probe *probe)
             if ((probe->matrix[3][0] > 2000.0f || probe->matrix[3][0] < -2000.0f)
                 && !(probe->options & PROBE_TURRET_LOST)) {
                 probe->health = 5.0f;
-                ((HitMessage *)message)->kind = 'dHIT';
-                ((HitMessage *)message)->isSmall = 0;
-                ((HitMessage *)message)->maxHealth = MAX_HEALTH();
-                ((HitMessage *)message)->health = 0;
-                func_800267BC('Stft', message);
+                ((TargetHealthMessage *)message)->kind = MESSAGE_TARGET_HEALTH;
+                ((TargetHealthMessage *)message)->targetKind = HIT_TURRET;
+                ((TargetHealthMessage *)message)->maxHealth = MAX_HEALTH();
+                ((TargetHealthMessage *)message)->health = 0;
+                actorSendAll(KIND_SHIP, message);
                 probe->options |= PROBE_TURRET_LOST;
-                func_80064A0C(probe->matrix[3], 0, 0, 50.0f);
-                pitch = PITCH(0.7, 1.0);
-                func_800072C0(72, 6, pitch, 32000, 0);
+                particleAdd(probe->matrix[3], 0, PARTICLE_KIND_PUFF, 50.0f);
+                pitch = RANDOM_PITCH(0.7, 1.0);
+                soundPlay(SOUND_EXPLOSION, 6, pitch, 32000, 0);
                 probe->matrix[3][0] *= 0.02;
                 probe->matrix[3][1] *= 0.02;
                 probe->matrix[3][2] -= 92.0;
                 COPY3(probe->pose.position, probe->matrix[3]);
                 MAKE_SOLID(probe);
                 HIDE_NODE(probe->bodyNode);
-                message[0] = 'kTur';
-                func_80026744(func_800265F0('Stft', 0), message);
+                message[0] = MESSAGE_TURRET_LOST;
+                actorSend(actorFind(KIND_SHIP, 0), message);
             } else if ((probe->options & PROBE_TURRET_LOST) && !(probe->options & PROBE_CORE_LOST)) {
                 probe->options |= PROBE_CORE_LOST;
                 HIDE_NODE(probe->bodyNode);
-                MAKE_HARMLESS(probe);
-                message[0] = 'Core';
-                func_80026744(func_800265F0('Stft', 0), message);
-                pitch = PITCH(0.7, 1.0);
-                func_800072C0(72, 6, pitch, 32000, 0);
+                MAKE_UNTOUCHABLE(probe);
+                message[0] = MESSAGE_CORE_LOST;
+                actorSend(actorFind(KIND_SHIP, 0), message);
+                pitch = RANDOM_PITCH(0.7, 1.0);
+                soundPlay(SOUND_EXPLOSION, 6, pitch, 32000, 0);
             }
         } else {
-            func_800823B4(probe, PROBE_WAIT);
+            probeSetState(probe, PROBE_WAIT);
         }
+
+        /* The beam points toward the center of the Skyhook. */
         offset[0] = 0.0f;
         offset[1] = 0.0f;
         offset[2] = 0.0f;
@@ -402,7 +413,7 @@ void func_80082CC0(Probe *probe)
         flat[1] = probe->matrix[3][1];
         flat[2] = 0.0f;
         distance = vec3Length(flat);
-        if (D_800E2F98 == 0) {
+        if (gShipInSkyhook == 0) {
             distance = distance / 3.0f;
         }
         m[0][0] = probe->matrix[0][0];
@@ -428,21 +439,24 @@ void func_80082CC0(Probe *probe)
         beam.angles[0] = atan2Degrees(probe->pose.position[0], -probe->pose.position[1]);
         beam.angles[1] = 0.0f;
         beam.angles[2] = 0.0f;
-        func_80010B54(m, &beam);
-        ADD_SCALED(point, probe->pose.position, -60.0, m[1]);
-        ADD_SCALED(end, probe->pose.position, -4900.0 + -200.0 * RANDOM(), m[1]);
+        mat4FromPose(m, &beam);
+        ADD_SCALED3(point, probe->pose.position, -60.0, m[1]);
+        ADD_SCALED3(end, probe->pose.position, -4900.0 + -200.0 * RANDOM(), m[1]);
+
+        /* Blue puffs mark the exposed core until it blows up. */
         if (probe->options & PROBE_CORE_LOST) {
-            if (D_800E3008 < 0.0 && RANDOM() > 0.6) {
-                func_80064A0C(point, 0, 0, 10.0f);
-                func_80064A0C(end, 0, 0, RANDOM_RANGE(11.0, 15.0));
+            if (gSkyhookExplosionTime < 0.0 && RANDOM() > 0.6) {
+                particleAdd(point, 0, PARTICLE_KIND_PUFF, 10.0f);
+                particleAdd(end, 0, PARTICLE_KIND_PUFF, RANDOM_RANGE(11.0, 15.0));
             }
         } else if (probe->options & PROBE_TURRET_LOST) {
             if (RANDOM() > 0.75) {
-                func_80064A60(point, m[1], 0, 10.0f, 1.0f, 0, 190, 255, 64, 1);
+                particleAddColored(point, m[1], PARTICLE_KIND_PUFF, 10.0f, 1.0f, 0, 190, 255, 64, 1);
             }
         } else {
+            /* The turret sweeps around until the ship comes close enough to track. */
             COPY_MATRIX(turret, m);
-            ship = func_800265F0('Stft', 0);
+            ship = actorFind(KIND_SHIP, 0);
             if (ship != 0) {
                 SUBTRACT3(point, ship->matrix[3], probe->matrix[3]);
                 point[2] -= 100.0;
@@ -453,8 +467,8 @@ void func_80082CC0(Probe *probe)
                 angle = probe->pose.angles[0];
                 tilt = probe->headAngle;
                 if (square < 6250000.0) {
-                    message[0] = 'TurW';
-                    func_80026744(ship, message);
+                    message[0] = MESSAGE_TURRET_NEAR;
+                    actorSend(ship, message);
                     delta = angle - turn;
                     if (delta < -180.0f) {
                         angle += 360.0f;
@@ -466,13 +480,13 @@ void func_80082CC0(Probe *probe)
                     APPROACH(angle, turn, 60.0);
                     APPROACH(tilt, rise, 50.0);
                 } else {
-                    angle += D_80190068 * 30.0;
+                    angle += gFrameSeconds * 30.0;
                     tilt *= 0.9f;
                 }
                 probe->pose.angles[0] = angle;
                 probe->headAngle = tilt;
-                func_80010B54(probe->matrix, &probe->pose);
-                func_80010AF8(turret, angle, tilt, 0.0f);
+                mat4FromPose(probe->matrix, &probe->pose);
+                mat4FromAngles(turret, angle, tilt, 0.0f);
                 turret[3][0] = probe->matrix[3][0];
                 turret[3][1] = probe->matrix[3][1];
                 turret[3][2] = probe->matrix[3][2];
@@ -480,15 +494,17 @@ void func_80082CC0(Probe *probe)
                 zero[2] = 0.0;
                 zero[1] = 0.0;
                 zero[0] = 0.0;
-                func_800324B0(turret, offset, 0, 0.01f, 0.0, 100.0f, 0.0, 4, 0);
+                shotFire(turret, offset, 0, 0.01f, 0.0, 100.0f, 0.0, SHOT_BEAM, 0);
+
+                /* The heavy laser fires when the turret has turned far enough toward the ship. */
                 if (square < 6250000.0) {
-                    probe->fireTime -= D_80190068;
+                    probe->fireTime -= gFrameSeconds;
                     if (probe->fireTime <= 0.0f) {
                         if (angle < turn + 10.0f && angle > turn - 10.0f && tilt > -70.0f) {
-                            pitch = PITCH(0.8, 1.2);
-                            func_800072C0(10, 6, pitch, 25000, 0);
-                            func_800324B0(turret, zero, D_800D5AB0, 5.0f, 3000.0f, 300.0f,
-                                          (DIFFICULTY - 1) * 35.0f + 30.0f, 0x100005, (Actor *)probe);
+                            pitch = RANDOM_PITCH(0.8, 1.2);
+                            soundPlay(SOUND_HEAVY_LASER, 6, pitch, 25000, 0);
+                            shotFire(turret, zero, gAreas, 5.0f, 3000.0f, 300.0f,
+                                     (DIFFICULTY - 1) * 35.0f + 30.0f, SHOT_BOTH_SIDES | SHOT_LARGE, (Actor *)probe);
                         }
                         probe->fireTime = RANDOM_RANGE(0.5, 1.5);
                         probe->step++;
@@ -498,13 +514,16 @@ void func_80082CC0(Probe *probe)
                     }
                 }
             }
-            func_800324B0(m, offset, 0, 0.01f, 0.0f, distance, 1000000.0f, 0x192, (Actor *)probe);
+            shotFire(m, offset, 0, 0.01f, 0.0f, distance, 1000000.0f,
+                     SHOT_KILLS_SHIP | SHOT_BY_ENEMY | SHOT_SILENT | SHOT_REBEL_GUN, (Actor *)probe);
         }
     }
+
+    /* A patrolling probe looks for targets both on the move and at rest. */
     switch (probe->state) {
     case PROBE_WAIT:
         if (--probe->timer <= 0) {
-            func_800823B4(probe, PROBE_MOVE);
+            probeSetState(probe, PROBE_MOVE);
         } else {
             HUM(probe);
             LOOK(probe);
@@ -514,7 +533,7 @@ void func_80082CC0(Probe *probe)
         --probe->timer;
         HUM(probe);
         if (probe->timer <= 0) {
-            func_800823B4(probe, PROBE_WAIT);
+            probeSetState(probe, PROBE_WAIT);
         } else {
             LOOK(probe);
         }
@@ -523,47 +542,49 @@ void func_80082CC0(Probe *probe)
         probe->timer++;
         HUM(probe);
         if (!(probe->timer & 15)) {
-            func_80082330(probe);
+            probeFindTarget(probe);
         }
         if (probe->aim.target == 0 || probe->aim.distance > PROBE_RANGE) {
             if (probe->aim.target != 0) {
-                func_800823B4(probe, PROBE_FIRE);
+                probeSetState(probe, PROBE_FIRE);
             } else {
-                func_800823B4(probe, PROBE_MOVE);
+                probeSetState(probe, PROBE_MOVE);
             }
         } else if (probe->aim.target != 0 && probe->aim.distance <= PROBE_RANGE) {
-            func_800823B4(probe, PROBE_FIRE);
+            probeSetState(probe, PROBE_FIRE);
         }
         break;
     case PROBE_FIRE:
-        if (func_800266CC(KIND_SPEEDER, 0) == probe->aim.target && probe->aim.facing > 0.5f) {
-            if (D_800E2BEC <= 0.0f) {
-                D_800E2BEC = D_801141F8.count * 1.2f;
-                func_8000743C(8, 4, 0.25f, 32000, probe->matrix[3], 0);
+        /* A probe facing the speeder can sound a warning before it shoots. */
+        if (actorGet(KIND_SPEEDER, 0) == probe->aim.target && probe->aim.facing > 0.5f) {
+            if (gProbeWarningTime <= 0.0f) {
+                gProbeWarningTime = gProbeList.count * 1.2f;
+                soundPlayAt(SOUND_PROBE_WARNING, 4, 0.25f, 32000, probe->matrix[3], 0);
             }
-        } else if (!(probe->options & PROBE_LARGE) && D_800E2BF0 > 5.0f) {
-            func_8000743C(4, 4, 0.25f, 24000, probe->matrix[3], 1);
+        } else if (!(probe->options & PROBE_LARGE) && gProbeHumTime > 5.0f) {
+            soundPlayAt(SOUND_PROBE_HUM, 4, 0.25f, 24000, probe->matrix[3], 1);
         }
         if (!(++probe->timer & 15)) {
-            func_80082330(probe);
+            probeFindTarget(probe);
         }
         if (probe->aim.target != 0) {
             height = probe->matrix[3][2] - probe->aim.target->matrix[3][2];
             if (height > 50 || height < -50) {
-                func_800823B4(probe, PROBE_AIM);
+                probeSetState(probe, PROBE_AIM);
                 break;
             }
         }
         if (probe->aim.target == 0 || probe->aim.distance > PROBE_RANGE) {
-            func_800823B4(probe, PROBE_AIM);
+            probeSetState(probe, PROBE_AIM);
         } else {
-            probe->fireTime -= D_80190068;
+            /* The probe holds fire if a walker or another probe is in the way. */
+            probe->fireTime -= gFrameSeconds;
             if (probe->fireTime <= 0) {
                 probe->step++;
                 if (probe->step >= PROBE_FIRE_STEPS) {
                     probe->step = 0;
                 }
-                probe->fireTime = D_800E2BB0[probe->step];
+                probe->fireTime = gProbeFireDelays[probe->step];
                 if (probe->aim.distance <= PROBE_FIRE_RANGE && probe->aim.facing >= 0.5f) {
                     offset[0] = 0.0f;
                     offset[1] = 6.0f;
@@ -579,72 +600,76 @@ void func_80082CC0(Probe *probe)
                     m[3][1] = probe->matrix[3][1];
                     m[3][2] = probe->matrix[3][2];
                     isFree = 1;
-                    hit = func_80004FD4(m, offset, PROBE_FIRE_RANGE);
+                    hit = aimFirstOnRay(m, offset, PROBE_FIRE_RANGE);
                     if (hit != 0) {
                         switch (hit->kind) {
                         case KIND_ATAT:
                         case KIND_ATST:
-                        case KIND_PROBOT:
+                        case KIND_PROBE:
                             isFree = 0;
                             break;
                         }
                     }
                     if (isFree) {
-                        func_800105F8(probe->matrix, &pose);
+                        mat4ToPose(probe->matrix, &pose);
                         pose.angles[0] += RANDOM_SIGNED() * BY_DIFFICULTY(8.0f, 4.0f, 2.0f);
                         pose.angles[1] += RANDOM_SIGNED() * BY_DIFFICULTY(8.0f, 4.0f, 2.0f);
-                        func_80010B54(m, &pose);
-                        func_800324B0(m, offset, 0, 0.5f, 1000.0f, 60.0f, (float)(DIFFICULTY - 1) * 2 + 1.0f, 0x190,
-                                      (Actor *)probe);
-                        func_8000743C(3, 4, 0.5f, 27000, m[3], 0);
+                        mat4FromPose(m, &pose);
+                        shotFire(m, offset, 0, 0.5f, 1000.0f, 60.0f, (float)(DIFFICULTY - 1) * 2 + 1.0f,
+                                 SHOT_KILLS_SHIP | SHOT_BY_ENEMY | SHOT_SILENT, (Actor *)probe);
+                        soundPlayAt(SOUND_BLASTER, 4, 0.5f, 27000, m[3], 0);
                     }
                 }
             }
         }
         break;
     case PROBE_FALL:
+        /* The falling probe trails smoke and sparks as it breaks up. */
         probe->timer++;
-        if (!(func_800B9750() & 3)) {
+        if (!(randomNumber() & 3)) {
             COPY3(point, probe->body[3]);
             SCATTER(point, 10.0);
             size = RANDOM() * 8.0f + 4.0;
-            func_80064A0C(point, 0, 0, size);
-            pitch = PITCH(0.75, 1.5);
-            func_8000743C(72, 6, pitch, 32000, probe->body[3], 1);
+            particleAdd(point, 0, PARTICLE_KIND_PUFF, size);
+            pitch = RANDOM_PITCH(0.75, 1.5);
+            soundPlayAt(SOUND_EXPLOSION, 6, pitch, 32000, probe->body[3], 1);
         }
-        if (func_800B9750() & 4) {
+        if (randomNumber() & 4) {
             COPY3(point, probe->body[3]);
             SCATTER(point, 10.0);
             SMOKE(point);
         }
         if (probe->timer > probe->step) {
-            func_800823B4(probe, PROBE_GONE);
+            probeSetState(probe, PROBE_GONE);
         }
-        func_800666DC(probe->body[3], probe->sparks, probe->sparkPlaces, 4, probe->timer, 400, probe, 9);
+        sparksShow(probe->body[3], probe->sparks, probe->sparkVelocities, 4, probe->timer,
+                   SHOT_KILLS_SHIP | SHOT_BY_ENEMY | SHOT_SILENT, probe, PARTICLE_TYPE_SPARKS);
         break;
     case PROBE_GONE:
         HIDE_NODE(probe->bodyNode);
         break;
     }
+
+    /* The radar shows whether the probe has the player in its sights. */
     if (probe->state != PROBE_OFF && probe->state != PROBE_GONE && probe->state != PROBE_FALL) {
         if (probe->options & PROBE_LARGE) {
-            hit = func_800265F0('Stft', 0);
+            hit = actorFind(KIND_SHIP, 0);
         } else {
-            hit = func_800265F0(KIND_SPEEDER, 0);
+            hit = actorFind(KIND_SPEEDER, 0);
         }
         if (hit != 0) {
             isTarget = 0;
             if ((probe->state == PROBE_AIM || probe->state == PROBE_FIRE) && hit == probe->aim.target) {
-                isTarget = 1;
+                isTarget = RADAR_AIMS;
             }
-            func_800268AC(hit, (Actor *)probe, probe->pose.position, probe->health / BY_DIFFICULTY(10, 30, 50),
-                          isTarget);
+            actorSendRadarPing(hit, (Actor *)probe, probe->pose.position, probe->health / BY_DIFFICULTY(10, 30, 50),
+                               isTarget);
         }
     }
 }
 
 /* Moves a probe and its nodes. */
-void func_80084860(Probe *probe)
+void probeUpdateLate(Probe *probe)
 {
     /* guess: offsets of the shadow above ground and the head above the body. */
     const double shadowLift = 0.5;
@@ -652,10 +677,10 @@ void func_80084860(Probe *probe)
     Mat4 shadow;
 
     /* guess: motion speeds and ground query settings. */
-    const int floorKind = -1;
+    const int groundKind = TERRAIN_GROUND;
     Pose old;
     const double largeSpeed = 240.0, fallSpeed = 13.0;
-    const float noGround = -10000.0f;
+    const float noGround = NO_GROUND;
     const float groundLevel = 0.0f;
     Vec3 ground;
 
@@ -703,11 +728,11 @@ void func_80084860(Probe *probe)
     pose = &probe->pose;
     old = *pose;
     if (probe->options & PROBE_LARGE) {
-        largeStep = largeSpeed * D_80190068;
+        largeStep = largeSpeed * gFrameSeconds;
         way[0] = largeStep;
         way[1] = largeStep;
         way[2] = largeStep;
-        func_80010B54(probe->matrix, pose);
+        mat4FromPose(probe->matrix, pose);
         body = probe->body;
         COPY_MATRIX(body, probe->matrix);
     }
@@ -718,7 +743,7 @@ void func_80084860(Probe *probe)
     model = probe->matrix;
     samplePosition = probe->pose.position;
     COPY3(ground, samplePosition);
-    floorZ = func_800201F4(ground[0], ground[1], normal, slope, floorKind);
+    floorZ = terrainGetTopHeight(ground[0], ground[1], normal, slope, groundKind);
     ground[2] = floorZ;
     if (ground[2] == noGround) {
         ground[2] = groundLevel;
@@ -751,7 +776,7 @@ void func_80084860(Probe *probe)
         probe->rise = startRise;
     }
     if (probe->state == PROBE_FALL && !(probe->options & PROBE_NOT_MOVED) && probe->pose.position[2] > groundLevel) {
-        probe->pose.position[2] -= fallSpeed * D_80190068;
+        probe->pose.position[2] -= fallSpeed * gFrameSeconds;
     }
 
     if (probe->state != PROBE_WAIT && !IS_DEAD(probe)) {
@@ -774,38 +799,38 @@ void func_80084860(Probe *probe)
             choice = RANDOM();
             nextPlace = choice * placeCount;
             probe->place = nextPlace;
-            func_800823B4(probe, PROBE_WAIT);
+            probeSetState(probe, PROBE_WAIT);
         } else {
-            vec3AddScaled(position, position, probe->speed / distance * D_80190068, way);
+            vec3AddScaled(position, position, probe->speed / distance * gFrameSeconds, way);
         }
     }
 
-    func_80010B54(model, pose);
+    mat4FromPose(model, pose);
     state = probe->state;
     if (state == PROBE_WAIT || state == PROBE_MOVE || state == PROBE_AIM || state == PROBE_FIRE) {
         if (probe->shadow != 0) {
             mat4Copy(shadow, model);
             shadowPosition = shadow[3];
             shadowPosition[2] = ground[2] + shadowLift;
-            func_80011378(probe->shadow, shadow);
+            nodeSetMatrix(probe->shadow, shadow);
         }
-        func_800829C0(probe);
+        probeAim(probe);
     }
 
     body = probe->body;
     COPY_MATRIX(body, probe->matrix);
     head = probe->head;
-    func_80010AF8(head, probe->headAngle, 0.0f, 0.0f);
+    mat4FromAngles(head, probe->headAngle, 0.0f, 0.0f);
     headOffset = probe->head[3];
     vec3Set(headOffset, 0.0f, 0.0f, headLift);
     headNode = probe->headNode;
     if (headNode != 0) {
-        func_80011378(headNode, head);
+        nodeSetMatrix(headNode, head);
     }
 }
 
 /* Shows or hides the nodes of a probe. */
-void func_80084DC4(Probe *probe)
+void probeDraw(Probe *probe)
 {
     static float distances[] = { 200.0f, -1.0f }; /* a negative number ends the list. guess: static */
     /* guess: the culling result and the two option tests use locals. */
@@ -824,15 +849,15 @@ void func_80084DC4(Probe *probe)
             HIDE_NODE(probe->shadow);
         }
     } else if (probe->bodyNode != 0) {
-        func_80011378(probe->bodyNode, probe->body);
+        nodeSetMatrix(probe->bodyNode, probe->body);
         SHOW_NODE(probe->bodyNode);
         if (probe->shadow != 0) {
             SHOW_NODE(probe->shadow);
         }
         position = probe->body[3];
-        culled = func_800BA070(position, probe->radius, probe->bodyNode);
+        culled = nodeCullSphere(position, probe->radius, probe->bodyNode);
         if (!culled) {
-            func_800BA5C8(position, probe->bodyNode, distances, DETAIL_CHILDREN);
+            nodeShowDetail(position, probe->bodyNode, distances, DETAIL_CHILDREN);
         }
         options = probe->options;
         if ((options & PROBE_TURRET_LOST) || (options & PROBE_CORE_LOST)) {
@@ -841,18 +866,8 @@ void func_80084DC4(Probe *probe)
     }
 }
 
-typedef struct WakeMessage {
-    int kind;
-    Pose *place;                /* 0x04 */
-} WakeMessage;
-
-typedef struct HurtMessage {
-    int kind;
-    Probe *sender;              /* 0x04 */
-} HurtMessage;
-
 /* What a probe does with a message. */
-void func_80084EF8(Probe *probe, void *message, void *sameMessage)
+void probeReceive(Probe *probe, void *message, void *sameMessage)
 {
     Pose *start;
     Vec3 away;
@@ -863,36 +878,39 @@ void func_80084EF8(Probe *probe, void *message, void *sameMessage)
     Vec3 place;
 
     switch (*(int *)message) {
-    case 'shot':
+    case MESSAGE_SHOT:
         if (!IS_DEAD(probe) && probe->state != PROBE_OFF && !IS_DEAD(probe)
-            && ((((ShotMessage *)message)->flags & SHOT_BY_PLAYER) || D_800DF850 != 0)) {
+            && ((((ShotMessage *)message)->flags & SHOT_BY_PLAYER) || gPlayerSteersWalker != 0)) {
+            /* Shots hurt the outer turret but only bring up a health reading for the core. */
             if (probe->options & PROBE_LARGE) {
                 if (IS_FAR_OUT(probe)) {
                     probe->health -= ((ShotMessage *)sameMessage)->strength;
                 }
                 sender = ((ShotMessage *)message)->sender;
-                if (sender != 0 && sender->kind == 'Stft') {
-                    ((HitMessage *)hit)->kind = 'dHIT';
+                if (sender != 0 && sender->kind == KIND_SHIP) {
+                    ((TargetHealthMessage *)hit)->kind = MESSAGE_TARGET_HEALTH;
                     if (IS_FAR_OUT(probe)) {
-                        ((HitMessage *)hit)->isSmall = 0;
-                        ((HitMessage *)hit)->maxHealth = MAX_HEALTH();
+                        ((TargetHealthMessage *)hit)->targetKind = HIT_TURRET;
+                        ((TargetHealthMessage *)hit)->maxHealth = MAX_HEALTH();
                     } else {
-                        ((HitMessage *)hit)->isSmall = 1;
-                        ((HitMessage *)hit)->maxHealth = 5;
+                        ((TargetHealthMessage *)hit)->targetKind = HIT_CORE;
+                        ((TargetHealthMessage *)hit)->maxHealth = 5;
                     }
-                    ((HitMessage *)hit)->health = &probe->health;
-                    func_800267BC('Stft', hit);
+                    ((TargetHealthMessage *)hit)->health = &probe->health;
+                    actorSendAll(KIND_SHIP, hit);
                 }
             } else {
                 probe->health -= ((ShotMessage *)sameMessage)->strength;
                 sender = ((ShotMessage *)message)->sender;
-                ((HurtMessage *)message)->kind = MESSAGE_HURT;
-                ((HurtMessage *)message)->sender = probe;
-                func_80026744(sender, message);
+                ((ActorMessage *)message)->kind = MESSAGE_HURT;
+                ((ActorMessage *)message)->actor = (Actor *)probe;
+                actorSend(sender, message);
                 if (probe->health <= 0.0f && !IS_DEAD(probe) && probe->state != PROBE_OFF) {
-                    func_800823B4(probe, PROBE_FALL);
+                    probeSetState(probe, PROBE_FALL);
                     break;
                 }
+
+                /* A surviving probe can start looking for a target when the shooter is nearby. */
                 away[0] = sender->matrix[3][0] - probe->matrix[3][0];
                 away[1] = sender->matrix[3][1] - probe->matrix[3][1];
                 away[2] = sender->matrix[3][2] - probe->matrix[3][2];
@@ -904,68 +922,69 @@ void func_80084EF8(Probe *probe, void *message, void *sameMessage)
                     probe->aim.distance = distance;
                     probe->aim.facing = facing;
                     if (!IS_DEAD(probe)) {
-                        func_800823B4(probe, PROBE_AIM);
+                        probeSetState(probe, PROBE_AIM);
                     }
                 }
                 vec3Copy(place, ((ShotMessage *)message)->position);
-                if (func_800266CC(KIND_SPEEDER, 0) == sender) {
-                    func_800072C0(75, 6, PITCH(0.75, 1.25), 24000, 0);
+                if (actorGet(KIND_SPEEDER, 0) == sender) {
+                    soundPlay(SOUND_HIT, 6, RANDOM_PITCH(0.75, 1.25), 24000, 0);
                 } else {
-                    func_8000743C(75, 6, PITCH(0.25, 0.75), 32000, place, 0);
+                    soundPlayAt(SOUND_HIT, 6, RANDOM_PITCH(0.25, 0.75), 32000, place, 0);
                 }
             }
         }
         break;
-    case 'prox':
+    case MESSAGE_BLAST:
+        /* A nearby blast can damage the reactor core as well as the turret. */
         if (probe != 0 && probe->radius > 0.0f) {
             probe->health -= 30.0;
-            ((HitMessage *)hit)->kind = 'dHIT';
+            ((TargetHealthMessage *)hit)->kind = MESSAGE_TARGET_HEALTH;
             if (IS_FAR_OUT(probe)) {
-                ((HitMessage *)hit)->isSmall = 0;
-                ((HitMessage *)hit)->maxHealth = MAX_HEALTH();
+                ((TargetHealthMessage *)hit)->targetKind = HIT_TURRET;
+                ((TargetHealthMessage *)hit)->maxHealth = MAX_HEALTH();
             } else {
-                ((HitMessage *)hit)->isSmall = 1;
-                ((HitMessage *)hit)->maxHealth = 5;
+                ((TargetHealthMessage *)hit)->targetKind = HIT_CORE;
+                ((TargetHealthMessage *)hit)->maxHealth = 5;
             }
-            ((HitMessage *)hit)->health = &probe->health;
-            func_800267BC('Stft', hit);
+            ((TargetHealthMessage *)hit)->health = &probe->health;
+            actorSendAll(KIND_SHIP, hit);
         }
         break;
-    case 'RSet':
+    case MESSAGE_RESET:
         probe->health = 100000.0f;
         break;
-    case 'plow':
+    case MESSAGE_RAM:
         if (!IS_DEAD(probe) && probe->state != PROBE_OFF && !(probe->options & PROBE_LARGE) && !IS_DEAD(probe)
             && ((PlowMessage *)message)->senderKind == KIND_SPEEDER) {
             probe->health -= 2.0 * BY_DIFFICULTY(10, 30, 50) * ((PlowMessage *)sameMessage)->strength;
             if (probe->health <= 0.0f && !IS_DEAD(probe)) {
-                func_800823B4(probe, PROBE_FALL);
+                probeSetState(probe, PROBE_FALL);
             }
             sender = ((PlowMessage *)message)->sender;
-            ((HurtMessage *)message)->kind = MESSAGE_HURT;
-            ((HurtMessage *)message)->sender = probe;
-            func_80026744(sender, message);
+            ((ActorMessage *)message)->kind = MESSAGE_HURT;
+            ((ActorMessage *)message)->actor = (Actor *)probe;
+            actorSend(sender, message);
         }
         break;
-    case 'die!':
+    case MESSAGE_DIE:
         if (!IS_DEAD(probe) && probe->state != PROBE_OFF) {
             if (probe->options & PROBE_LARGE) {
                 probe->health -= 1000000.0;
             } else if (!IS_DEAD(probe)) {
                 probe->health -= 1000000.0;
                 if (probe->health <= 0.0f && !IS_DEAD(probe)) {
-                    func_800823B4(probe, PROBE_FALL);
+                    probeSetState(probe, PROBE_FALL);
                 }
             }
         }
         break;
-    case 'wake':
+    case MESSAGE_APPEAR:
         MAKE_SOLID(probe);
-        start = ((WakeMessage *)message)->place;
+        start = ((AppearMessage *)message)->start.place;
         vec3Copy(probe->pose.position, start->position);
         vec3Copy(probe->pose.angles, start->angles);
-        func_80010B54(probe->matrix, &probe->pose);
-        func_80010AF8(probe->heading, probe->pose.angles[0], 0.0f, 0.0f);
+        mat4FromPose(probe->matrix, &probe->pose);
+        mat4FromAngles(probe->heading, probe->pose.angles[0], 0.0f, 0.0f);
         probe->aim.target = 0;
         probe->timer = 0;
         probe->step = 0;
@@ -978,10 +997,12 @@ void func_80084EF8(Probe *probe, void *message, void *sameMessage)
         if (probe->headNode != 0) {
             SHOW_NODE(probe->headNode);
         }
-        func_800823B4(probe, PROBE_WAIT);
+        probeSetState(probe, PROBE_WAIT);
         if (probe != 0) {
-            probe->flags &= ~TARGET_IGNORED;
+            probe->flags &= ~ACTOR_IGNORED;
         }
+
+        /* Three patrol points form a triangle around the probe's starting point. */
         vec3Copy(probe->places[0], probe->pose.position);
         vec3Copy(probe->places[1], probe->pose.position);
         vec3Copy(probe->places[2], probe->pose.position);
@@ -994,11 +1015,11 @@ void func_80084EF8(Probe *probe, void *message, void *sameMessage)
         if (probe->shadow != 0) {
             SHOW_NODE(probe->shadow);
         }
-        D_800E2BEC = 0.0f;
+        gProbeWarningTime = 0.0f;
         break;
-    case 'zzzz':
-        MAKE_HARMLESS(probe);
-        func_800823B4(probe, PROBE_OFF);
+    case MESSAGE_VANISH:
+        MAKE_UNTOUCHABLE(probe);
+        probeSetState(probe, PROBE_OFF);
         break;
     }
 }

@@ -1,192 +1,194 @@
-#include "scheduler.h"
+#include "actor_update.h"
+#include "area.h"
+#include "frame_time.h"
 #include "input.h"
 #include "level.h"
-#include "screen.h"
-#include "savegame.h"
-#include "sound_driver.h"
-#include "area.h"
+#include "level_state.h"
 #include "main_init.h"
+#include "pause.h"
+#include "render.h"
+#include "savegame.h"
+#include "scheduler.h"
+#include "screen.h"
+#include "sound_driver.h"
+#include "sound_task.h"
+#include "view_setup.h"
 #include "os/thread.h"
 #include "os/video.h"
-#include "node_state.h"
+
+/* The start of the main program: its threads, and the loop of the game. */
 
 #define IDLE_STACK_SIZE 0x100
 #define MAIN_STACK_SIZE 0x2000
+#define CART_COMMAND_COUNT 8
 
-/* guess: values of D_800D5B74 */
-#define GAME_RUNS 0
-#define GAME_ENDS 1
-#define GAME_LOADS 2
+#define THREAD_ID_IDLE 1
+#define THREAD_ID_MAIN 3
+#define PRIORITY_IDLE 0
+#define PRIORITY_MAIN 10
+#define PRIORITY_CART_MANAGER 150
+#define PRIORITY_VIDEO_MANAGER 254
 
-OSThread D_80114A10;                             /* idle thread */
-unsigned char D_80114BC0[IDLE_STACK_SIZE];
-OSThread D_80114CC0;                             /* main thread */
-unsigned char D_80114E70[MAIN_STACK_SIZE];
+OSThread gIdleThread;
+unsigned char gIdleStack[IDLE_STACK_SIZE];
+OSThread gMainThread;
+unsigned char gMainStack[MAIN_STACK_SIZE];
 
-/* guess: the startup records are spaced 80 bytes apart. The logging
- * functions are empty in PAL, so the record fields are unknown. */
-int D_80116E70[20];
-int D_80116EC0[20];
-int D_80116F10[20];
-OSMesg D_80116F60[8];
-OSMesgQueue D_80116F80;
+/* The startup records are spaced 80 bytes apart. Both functions that receive them are empty.
+ * guess: each record is an array of 20 words. */
+int gBootRecordBeforeSystem[20];
+int gBootRecordAfterSystem[20];
+int gBootRecordAfterVideo[20];
+OSMesg gCartridgeCommands[CART_COMMAND_COUNT];   /* backing command slots for the cartridge device manager queue */
+OSMesgQueue gCartridgeCommandQueue; /* command message queue for the cartridge device manager */
 
-extern short D_800D5B60;   /* startup hold flag */
-extern short D_800D5B6C;
-extern short D_800D5B70;
-extern unsigned char D_800D5B74;
-extern short D_800D5B78;
-extern float D_800D1234;
-extern double D_80190068;                               /* seconds since the previous frame */
-
-void func_80006038(void);
-void func_800147C4(void);
-void func_80026150(void);
-void func_800262FC(void);
-void func_8002640C(void);
-void func_800B98DC(void);
-void func_800BAE70(void);
-void func_800BB588(void);
-void func_800BC3D0(void);
-void func_800BC4B0(void);
-void func_800C0690(void);
-void func_800C1650(int priority);
-void func_800C1A20(int priority, OSMesgQueue *commandQueue, OSMesg *commands, int commandCount);
-
-/* First call of the loader: adjusts the PAL video mode and starts the idle thread. */
-void func_80019120(void)
+/* After loading the main image, set PAL timing and start the idle thread. */
+void mainStart(void)
 {
-    func_8001C2C0(D_80116E70);
-    D_800E9168 = 0;
-    D_800E9170.fields[0].yScale = 0x35C;
-    D_800E9170.fields[1].yScale = 0x35C;
-    D_800E9170.fields[0].vStart = 0x2F0260;
-    D_800E9170.fields[1].vStart = 0x2F0260;
-    func_800C0690();
-    func_8001C2C0(D_80116EC0);
-    func_800C13B0(&D_80114A10, 1, func_800191BC, 0, D_80114BC0 + IDLE_STACK_SIZE, 10);
-    func_800C1500(&D_80114A10);
+    screenCaptureState(gBootRecordBeforeSystem);
+    gVideoIsNtsc = 0;
+    gVideoPalMode.fields[0].yScale = PAL_Y_SCALE;
+    gVideoPalMode.fields[1].yScale = PAL_Y_SCALE;
+    gVideoPalMode.fields[0].vStart = PAL_V_START;
+    gVideoPalMode.fields[1].vStart = PAL_V_START;
+    systemInit();
+    screenCaptureState(gBootRecordAfterSystem);
+    threadCreate(&gIdleThread, THREAD_ID_IDLE, mainIdleRun, 0,
+                 gIdleStack + IDLE_STACK_SIZE, PRIORITY_MAIN);
+    threadStart(&gIdleThread);
 }
 
-/* Idle thread: starts the two device managers and the main thread. */
-void func_800191BC(void *arg)
+/* Idle thread: starts the two device managers and the main thread. Until then it has the priority of the main thread,
+ * afterwards the lowest. */
+void mainIdleRun(void *arg)
 {
-    func_800C1650(254);
-    func_8001C2C0(D_80116F10);
-    func_800C19B0(1);
-    func_800C1A20(150, &D_80116F80, D_80116F60, 8);
-    func_800C19B0(1);
-    func_8001C2B4(D_80116E70, "Before OS initialised");
-    func_8001C2B4(D_80116EC0, "After OS initialised");
-    func_8001C2B4(D_80116F10, "After viMgr initialised");
-    func_800C13B0(&D_80114CC0, 3, func_80019308, arg, D_80114E70 + MAIN_STACK_SIZE, 10);
-    func_800C19B0(1);
-    if (D_800D5B60 == 0) {
-        func_800C1500(&D_80114CC0);
+    videoManagerStart(PRIORITY_VIDEO_MANAGER);
+    screenCaptureState(gBootRecordAfterVideo);
+    videoSetBlack(1);
+    cartManagerStart(PRIORITY_CART_MANAGER, &gCartridgeCommandQueue,
+                     gCartridgeCommands, CART_COMMAND_COUNT);
+    videoSetBlack(1);
+    screenLogState(gBootRecordBeforeSystem, "Before OS initialised");
+    screenLogState(gBootRecordAfterSystem, "After OS initialised");
+    screenLogState(gBootRecordAfterVideo, "After viMgr initialised");
+    threadCreate(&gMainThread, THREAD_ID_MAIN, mainRun, arg,
+                 gMainStack + MAIN_STACK_SIZE, PRIORITY_MAIN);
+    videoSetBlack(1);
+    if (gHoldMainThread == 0) {
+        threadStart(&gMainThread);
     }
-    func_800C1BA0(0, 0);
+    threadSetPriority(0, PRIORITY_IDLE);
     while (1) {
     }
 }
 
-void func_800192D0(void)
+/* Runs the periodic audio frame if due, bracketed by empty trace hooks. */
+void audioKeepRunning(void)
 {
-    func_80013320(41, 0);
-    func_80013424();
-    func_80013320(42, 0);
+    tracePlace(41, 0);
+    audioRunWhenDue();
+    tracePlace(42, 0);
 }
 
-/* Main thread: the loop of the game, then a fade of D_800D1234 to zero. */
-void func_80019308(void *arg)
+/* Main thread: the loop of the game. The first pass of a level makes no picture yet. */
+void mainRun(void *arg)
 {
     int first = 1;
     short level;
     int requested; /* guess: shared temporary for the save-slot override and the level request. */
     float time;
 
-    func_800C19B0(1);
-    func_800197D8();
-    func_80014550();
-    func_800C19B0(1);
-    requested = D_800D5B70;
+    /* Keep the screen black while setting up input, rendering and audio for the title. */
+    videoSetBlack(1);
+    resourceInit();
+    controllerFindFirst();
+    videoSetBlack(1);
+    requested = gForcedDifficulty;
     if (requested != 0) {
-        D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk1 = D_800D5B70;
+        SLOT.difficulty = gForcedDifficulty;
     }
-    func_800BAE70();
-    func_80013788();
-    func_80006038();
-    func_800C19B0(1);
-    func_8001AB1C(0, 1);
+    renderInit();
+    schedulerInit();
+    audioInit();
+    videoSetBlack(1);
+    levelLoad(LEVEL_TITLE, 1);
     if (D_800D5B6C == 1) {
-        D_80113100.unkCF8 |= 0x10;
+        gLevelState.drawFlags |= 0x10;    /* no test of this bit found */
     }
 
-    while (D_800D5B74 != GAME_ENDS) {
-        func_80007008();
-        func_80013320(0, 0);
-        func_80013320(10, 0);
-        if (D_800D5B74 == GAME_LOADS) {
-            D_800D5B74 = GAME_RUNS;
-            requested = D_800D5B78;
-            level = 0;
+    while (gMainLoopState != MAIN_LOOP_ENDS) {
+        musicUpdate();
+        tracePlace(0, 0);
+        tracePlace(10, 0);
+
+        /* Handle a pending level change before polling input for the new level. */
+        if (gMainLoopState == MAIN_LOOP_LOADS) {
+            gMainLoopState = MAIN_LOOP_RUNS;
+            requested = gRequestedLevel;
+            level = LEVEL_TITLE;
             first = 1;
-            if (D_800D5B78 >= 0) {
+            if (gRequestedLevel >= 0) {
                 level = requested;
             }
             /* PAL sign-extends the selected level again at 0x8001944C. */
-            func_8001AB1C((int)level, 0);
-            func_80007008();
-            D_800D5B78 = -1;
+            levelLoad((int)level, 0);
+            musicUpdate();
+            gRequestedLevel = -1;
         }
-        if (D_800D5B80 == 0) {
-            func_80014124();
+        if (gCartridgePacked == 0) {
+            saveLoadOnce();
         }
-        requested = D_800D5B70;
+        requested = gForcedDifficulty;
         if (requested != 0) {
-            D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk1 = D_800D5B70;
+            SLOT.difficulty = gForcedDifficulty;
         }
-        func_800192D0();
-        func_800145D4();
+
+        /* Submit the current scene before updating actors and the camera for the next one. */
+        audioKeepRunning();
+        controllerReadInput();
         if (!first) {
-            func_800BC3D0();
+            renderFrameStart();
         }
-        func_80013320(11, 0);
-        func_8000CC84();
-        func_800B98DC();
-        func_80013320(12, 0);
-        func_800192D0();
-        func_80013320(13, 0);
-        func_800147C4();
-        func_80013320(14, 0);
-        func_800192D0();
-        func_80026150();
-        func_800192D0();
-        func_80013320(15, 0);
-        func_800262FC();
-        func_800192D0();
-        func_80013320(16, 0);
-        func_800BB588();
-        func_8002640C();
-        func_800192D0();
-        func_80013320(17, 0);
+        tracePlace(11, 0);
+        areaUpdateOffsets();
+        frameTimeMeasure();
+        tracePlace(12, 0);
+        audioKeepRunning();
+        tracePlace(13, 0);
+        inputHandlePauseAndCheats();
+        tracePlace(14, 0);
+        audioKeepRunning();
+        actorUpdateAll();
+        audioKeepRunning();
+        tracePlace(15, 0);
+        actorUpdateLateAll();
+        audioKeepRunning();
+        tracePlace(16, 0);
+        viewUpdate();
+        actorDrawAll();
+        audioKeepRunning();
+        tracePlace(17, 0);
+
+        /* Wait for the submitted scene and present it while continuing to service audio. */
         if (!first) {
-            func_800BC4B0();
+            renderFrameFinish();
         }
         first = 0;
-        func_80013320(18, 0);
-        func_800192D0();
-        if (func_80019998()) {
-            D_800D5B74 = GAME_ENDS;
+        tracePlace(18, 0);
+        audioKeepRunning();
+        if (mainStopOnReset()) {
+            gMainLoopState = MAIN_LOOP_ENDS;
         }
     }
 
+    /* PAL never reaches this loop through mainStopOnReset, which returns zero or waits forever. */
     time = 0.4f;
     while (1) {
-        D_800D1234 = time / 0.4f;
-        func_800B98DC();
+        gMusicFadeVolume = time / 0.4f;
+        frameTimeMeasure();
         if (time > 0.0f) {
-            time = time - D_80190068;
-            func_800192D0();
+            time = time - gFrameSeconds;
+            audioKeepRunning();
         } else {
             time = 0.0f;
         }
@@ -194,6 +196,6 @@ void func_80019308(void *arg)
 }
 
 /* guess: a disabled variadic logger. Only the four argument stores remain. */
-void func_80019664(const char *format, ...)
+void mainLog(const char *format, ...)
 {
 }

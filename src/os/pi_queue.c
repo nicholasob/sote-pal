@@ -1,12 +1,11 @@
-/* guess: file name. This function lies far behind pi.c and only reads its manager. */
+/* guess: file name. This function lies far behind pi_manager.c and only reads its manager. */
 #include "device.h"
 
-extern DeviceManager D_800E91E0;
-
-OSMesgQueue *func_800C4A60(void)
+/* Returns the cartridge manager command queue, or null if the manager is inactive. */
+OSMesgQueue *cartGetCommandQueue(void)
 {
-    if (!D_800E91E0.active) {
+    if (!gCartManager.active) {
         return 0;
     }
-    return D_800E91E0.commandQueue;
+    return gCartManager.commandQueue;
 }

@@ -6,16 +6,16 @@ import unicorn as uc
 
 from linked import CallBuffers, guarded_calls
 from placecalls import (
-    AREA_SIZE, COLLISION_STATE, ITEM_NEIGHBORS, ITEM_NODE_9, MESH_SIZE,
+    AREA_SIZE, COLLISION_STATE, ITEM_NEIGHBORS, ITEM_SCENERY, MESH_SIZE,
     NODE_MESHES, NODE_SIZE, RAY_BACKFACE, VERTEX_ARRAY,
 )
 from resources import RAM
 
 TRACE = 0x80065DF0
-CLOSE_CAMERA = 0x800620C4       # func_800620C4 (src/level_events.c)
+CLOSE_CAMERA = 0x800620C4       # func_800620C4 (src/dolly.c)
 
 # Verified linked .data and shared runtime state.
-CAMERA_USED = 0x800E17CC        # float D_800E17CC (initial 100000.0f, src/level_events.c .data)
+CAMERA_USED = 0x800E17CC        # float D_800E17CC (initial 100000.0f, src/dolly.c .data)
 USUAL_DIST = 0x800E2370         # float D_800E2370
 TURN_KEEP = 0x800E2374          # float D_800E2374
 TURN_LIMIT = 0x800E2378         # float D_800E2378
@@ -26,7 +26,7 @@ HELD_BUTTONS = 0x8011467C       # D_80114668[0].mask
 ACTOR_LISTS = 0x80113E00        # ActorList **D_80113E00
 BLOCK_COUNT = 0x80113F30        # D_80113F28.count
 BOXX_COUNT = 0x80113FF0         # D_80113FE8.count
-BOXX_PTR = 0x80114010           # Boxx *D_80114010
+BOXX_PTR = 0x80114010           # Box *D_80114010
 TRAIN_COUNT = 0x80114500        # D_801144F8.count
 
 DOLLY_SIZE = 0xD0
@@ -36,7 +36,7 @@ ACTOR_LIST_SIZE = 0x28
 BOXX_SIZE = 0xE0
 PROP_SIZE = 0xA4
 ITEM_CEILING = 5
-LIST_SOLID = 2
+ACTOR_SOLID = 2
 
 # 42 matched compiled routines across 17 units (zero mocks, zero hooks; func_80026940 excluded).
 ROUTINES = {
@@ -92,12 +92,12 @@ def exercise(results, sections):
         mem.store(a + 0x20, "16f", *_mat4_fwd(pos=pos))
         mem.store(a + 0x60, "4f", 1.5, 1.5, -1.5, 1.5)
     alist = mem.alloc(ACTOR_LIST_SIZE)
-    mem.store(alist, "5I", 0x54726F70, LIST_SOLID, 2, ACTOR_SIZE, actors)
+    mem.store(alist, "5I", 0x54726F70, ACTOR_SOLID, 2, ACTOR_SIZE, actors)
     atab = mem.alloc(8)
     mem.store(atab, "2I", alist, 0)
     mem.store(ACTOR_LISTS, "I", atab)
 
-    # Reusable geometry slots: up to 2 triangles (wall + ceiling), area, Boxx, dolly, human, target mat.
+    # Reusable geometry slots: up to 2 triangles (wall + ceiling), area, Box, dolly, human, target mat.
     verts = mem.alloc(6 * 12)
     mesh = mem.alloc(MESH_SIZE)
     mesh_list = mem.alloc(4)
@@ -141,7 +141,7 @@ def exercise(results, sections):
         kinds.append(ITEM_NEIGHBORS)
         ptrs.append(nbr)
         if tris:
-            kinds.append(ITEM_NODE_9)
+            kinds.append(ITEM_SCENERY)
             ptrs.append(mesh_node)
         mem.store(area + 0x18, f"{len(kinds) + 1}B", *kinds, 0)
         mem.store(area + 0x38, f"{len(ptrs) + 1}I", *ptrs, 0)
@@ -244,7 +244,7 @@ def exercise(results, sections):
             raise ValueError(f"{label}: got z={pos[2]}, want {want_z} (used={used})")
 
     # 6. Zero actor mode: solid ActorList actors ignored (checked on every call above!), while
-    #    real Boxx (func_80055048) still collides under withActors==0; plus KEEP_BELOW & turn/button.
+    #    real Box (func_80055048) still collides under withActors==0; plus KEEP_BELOW & turn/button.
     ret, pos_box, used_box = run("boxx_hit", box_y=-4.0)
     if ret != 1 or abs(used_box - 2.0) > 1e-5 or abs(pos_box[2] - 0.775) > 1e-4:
         raise ValueError(f"boxx_hit: {(ret, pos_box, used_box)}")

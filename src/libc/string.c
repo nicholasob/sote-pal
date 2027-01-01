@@ -1,7 +1,8 @@
 #include "routines.h"
 
 /* guess: the C library routines memcpy, strlen and strchr. */
-void *func_800C9790(void *dest, const void *source, unsigned int size)
+/* Copies size bytes from source to dest and returns dest. */
+void *bytesCopy(void *dest, const void *source, unsigned int size)
 {
     char *to = dest;
     const char *from = source;
@@ -13,7 +14,8 @@ void *func_800C9790(void *dest, const void *source, unsigned int size)
     return dest;
 }
 
-unsigned int func_800C97BC(const char *string)
+/* Returns the length of a null-terminated string in bytes. */
+unsigned int stringLength(const char *string)
 {
     const char *end = string;
 
@@ -23,7 +25,8 @@ unsigned int func_800C97BC(const char *string)
     return end - string;
 }
 
-char *func_800C97E4(const char *string, int character)
+/* Finds the first occurrence of character in string, or returns null. */
+char *stringFindCharacter(const char *string, int character)
 {
     const char wanted = character;
 

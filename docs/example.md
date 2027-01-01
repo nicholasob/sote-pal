@@ -2,7 +2,7 @@
 
 ## Find the contract
 
-Work from the repository root. Read the row and its two neighbouring routines. If the private exports are missing, run `python tools/export.py` once.
+Work from the repository root. Read the row and its two neighbouring routines. Run `python tools/export.py` for the assembly and `build/pal.bin` if they are missing. The optional [Ghidra export](verification.md#optional-analysis-files) produces the C files.
 
 ```powershell
 Select-String -Path docs/items.tsv -Pattern 'vec2Length|vec2Normalize|vec2DistanceSquared'

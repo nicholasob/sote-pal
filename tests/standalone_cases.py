@@ -6,13 +6,13 @@ from pathlib import Path
 import struct
 import tempfile
 
-from elftools.elf.elffile import ELFFile
-
 import build
 import cartridge
 import mod_cases
 import mod_layout
+from quotes import named
 import rom
+from variables import ELFFile
 
 
 def transfers(files, image, switches):
@@ -61,11 +61,12 @@ def custom_build(tool, files, objects, listings, sections, symbols, plan, assets
     objects, listings = list(objects), list(listings)
     expected = bytearray(image[rom.MAIN - rom.BOOT:])
     for path, before, after in (
-        ("src/human_update.c", "D_800E2240 = 100.0f;", "D_800E2240 = 125.0f;"),
+        ("src/human.c", "D_800E2240 = 100.0f;", "D_800E2240 = 125.0f;"),
         ("src/frame_time.c", "+ 12345U", "+ 12347U"),
     ):
         source = rom.ROOT / path
         text = source.read_text(encoding="utf-8")
+        before, after = named(before), named(after)
         if text.count(before) != 1:
             raise ValueError(f"stale custom build example for {path}")
         index = list(files).index(path)
@@ -133,6 +134,7 @@ def exercise(tool, originals, memory):
         # These edits produced the right bytes and broke symbolic linkage.
         body = (rom.ROOT / path).read_text()
         for old, new in changes:
+            old, new = named(old), named(new)
             if old not in body:
                 raise ValueError(f"stale assembly edit {old} in {path}")
             body = body.replace(old, new)
@@ -209,9 +211,9 @@ def exercise(tool, originals, memory):
         (lambda: build.bss_layout(sections, holes[1:], symbols), "unassigned BSS ranges differ"),
         (lambda: build.bss_layout(sections, holes + holes, symbols), "unassigned BSS ranges differ"),
         (lambda: build.bss_layout(sections, holes, {}), "BSS ends"),
-        (lambda: bss("src/savegame.c", 728), ".bss size differs"),
-        (lambda: bss("src/savegame.c", 736), ".bss size differs"),
-        (lambda: bss("src/vehicle_system.c", 849), ".bss size differs"),
+        (lambda: bss("src/save_and_input.c", 728), ".bss size differs"),
+        (lambda: bss("src/save_and_input.c", 736), ".bss size differs"),
+        (lambda: bss("src/speeder.c", 849), ".bss size differs"),
         (lambda: bss("src/resource_load.c", 482833), ".bss size differs"),
         (lambda: bss("src/actor_init.c", 1984), ".bss size differs"),
         (lambda: bss("src/os/debug_io.c", symbol="D_80197D60", length=16), "wrong .bss length"),

@@ -15,8 +15,8 @@ Run `python tools/check.py --assembly` to check every entry. Use `--show 800C351
 | [800C4C60](func_800C4C60.md) | 1368 | [exception.s](../../src/os/asm/exception.s) | [exception.c](../../src/os/exception.c) | `--cpu` |
 | [800C51B8](func_800C51B8.md) | 232 | [exception.s](../../src/os/asm/exception.s) | [event_post.c](../../src/os/event_post.c) | `--os` |
 | [800C52A0](func_800C52A0.md) | 144 | [exception.s](../../src/os/asm/exception.s) | [exception.c](../../src/os/exception.c) | `--cpu` |
-| [800C5330](func_800C5330.md) | 72 | [exception.s](../../src/os/asm/exception.s) | [queue_ops.c](../../src/os/queue_ops.c) | `--os` |
-| [800C5378](func_800C5378.md) | 16 | [exception.s](../../src/os/asm/exception.s) | [queue_ops.c](../../src/os/queue_ops.c) | `--os` |
+| [800C5330](func_800C5330.md) | 72 | [exception.s](../../src/os/asm/exception.s) | [thread_queue_insert.c](../../src/os/thread_queue_insert.c) | `--os` |
+| [800C5378](func_800C5378.md) | 16 | [exception.s](../../src/os/asm/exception.s) | [thread_queue_insert.c](../../src/os/thread_queue_insert.c) | `--os` |
 | [800C5388](func_800C5388.md) | 328 | [exception.s](../../src/os/asm/exception.s) | [exception.c](../../src/os/exception.c) | `--cpu` |
 | [800C5510](#func_800c5510) | 184 | [tlb_probe.s](../../src/os/asm/tlb_probe.s) | [tlb.c](../../src/os/tlb.c) | `--cpu` |
 | [800C85A0](#func_800c85a0) | 96 | [mask.s](../../src/os/asm/mask.s) | [processor.c](../../src/os/processor.c) | `--cpu` |
@@ -48,7 +48,7 @@ The data writeback uses cache operation 0x19 at 0x800C2048. Each line is 16 byte
 
 ### func_800C3510
 
-The instruction at 0x800C3510 reads CP0 Count directly into the return register. The C returns the simulated counter. Callers include the timer update in `src/os/time.c`.
+The instruction at 0x800C3510 reads CP0 Count directly into the return register. The C returns the simulated counter. Callers include the timer update in `src/os/timer.c`.
 
 ### func_800C4BE0
 
@@ -76,7 +76,7 @@ The instruction at 0x800C9840 reads CP0 Status directly into the return register
 
 ### func_800C9850
 
-The pair at 0x800C9850 and 0x800C9854 returns the old floating-point control and status register and installs the supplied value. The caller in `src/os/initialize.c` ignores the return.
+The pair at 0x800C9850 and 0x800C9854 returns the old floating-point control and status register and installs the supplied value. The caller in `src/os/system_init.c` ignores the return.
 
 ### func_800C9900
 

@@ -1,30 +1,20 @@
 #include "angles.h"
-#include "vector.h"
-#include "matrix.h"
-#include "object.h"
+#include "numbers.h"
+#include "render_nodes.h"
+#include "resource.h"
 #include "transform.h"
 #include "view_transform.h"
 
 /*
- * guess: the name, and a single object for 0x8000EA00..0x80011987. After 0x8000EC80 and
- * before 0x80010EC0 no object can begin, because at every function the code or its
- * constants are unaligned. The other aligned starts lie within groups of related functions.
+ * Vectors, matrices and angles, and access to the nodes and meshes of a level.
+ *
+ * guess: a single object for 0x8000EA00..0x80011987. After 0x8000EC80 and before 0x80010EC0 no object
+ * can begin, because at every function the code or its constants are unaligned. The other aligned starts lie within
+ * groups of related functions.
  */
 
 #define PI 3.14159265358979323846
 #define NEAR_ZERO(x) ((x) < 0.0001f && (x) >= -0.0001f)
-
-extern float sqrtf(float value);
-extern float sinFloat(float radians);
-extern float cosFloat(float radians);
-
-/* guess: a separate record, only the word at 8 is known. */
-typedef struct Unk800115C4 {
-    char unk0[8];
-    void *unk8;
-} Unk800115C4;
-
-extern void *D_8013E500;        /* guess: current vertex array */
 
 /* Angles in degrees. */
 
@@ -36,6 +26,7 @@ void sinCosDegrees(float angle, float *sine, float *cosine)
     *sine = sinFloat(radians);
 }
 
+/* Returns the arcsine of x in degrees using a polynomial approximation. */
 float asinDegrees(float x)
 {
     float unitRemainder;
@@ -91,6 +82,7 @@ float acosDegrees(float x)
     return 90.0f - asinDegrees(x);
 }
 
+/* The angle of (x, y) in degrees, all the way round. x near 0 is tested first, so (0, 0) gives 90. */
 float atan2Degrees(float y, float x)
 {
     float angle;
@@ -149,6 +141,7 @@ float vec2Length(const Vec2 v)
     return sqrtf(v[0] * v[0] + v[1] * v[1]);
 }
 
+/* Normalizes a 2D vector in place if its length is at least 0.0001. */
 void vec2Normalize(Vec2 v)
 {
     float length = vec2Length(v);
@@ -248,6 +241,7 @@ float vec3Distance(const Vec3 a, const Vec3 b)
     return sqrtf(delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]);
 }
 
+/* Normalizes a 3D vector in place if its length is at least 0.0001. */
 void vec3Normalize(Vec3 v)
 {
     float length = vec3Length(v);
@@ -259,16 +253,17 @@ void vec3Normalize(Vec3 v)
     }
 }
 
+/* The temporary lets out alias either input. */
 void vec3Cross(Vec3 out, const Vec3 a, const Vec3 b)
 {
-    Vec3 temp;
+    Vec3 result;
 
-    temp[0] = a[1] * b[2] - a[2] * b[1];
-    temp[1] = a[2] * b[0] - a[0] * b[2];
-    temp[2] = a[0] * b[1] - a[1] * b[0];
-    out[0] = temp[0];
-    out[1] = temp[1];
-    out[2] = temp[2];
+    result[0] = a[1] * b[2] - a[2] * b[1];
+    result[1] = a[2] * b[0] - a[0] * b[2];
+    result[2] = a[0] * b[1] - a[1] * b[0];
+    out[0] = result[0];
+    out[1] = result[1];
+    out[2] = result[2];
 }
 
 void vec3Scale(Vec3 out, float scale, const Vec3 v)
@@ -278,6 +273,7 @@ void vec3Scale(Vec3 out, float scale, const Vec3 v)
     out[2] = v[2] * scale;
 }
 
+/* Computes base + scale * v. */
 void vec3AddScaled(Vec3 out, const Vec3 base, float scale, const Vec3 v)
 {
     out[0] = base[0] + v[0] * scale;
@@ -287,25 +283,21 @@ void vec3AddScaled(Vec3 out, const Vec3 base, float scale, const Vec3 v)
 
 /* Matrices. */
 
-void mat4SetRow3(Mat4 m, int row, const Vec3 v)
+/* Writes the first three entries of row in a 4x4 matrix. */
+void mat4SetRowVec3(Mat4 m, int row, const Vec3 v)
 {
     m[row][0] = v[0];
     m[row][1] = v[1];
     m[row][2] = v[2];
 }
 
-void mat4GetRow3(const Mat4 m, int row, Vec3 v)
+/* Reads the first three entries of row from a 4x4 matrix. */
+void mat4GetRowVec3(const Mat4 m, int row, Vec3 v)
 {
     v[0] = m[row][0];
     v[1] = m[row][1];
     v[2] = m[row][2];
 }
-
-#define COPY_ROW(out, m, r) \
-    (out)[r][0] = (m)[r][0]; \
-    (out)[r][1] = (m)[r][1]; \
-    (out)[r][2] = (m)[r][2]; \
-    (out)[r][3] = (m)[r][3]
 
 void mat4Copy(Mat4 out, const Mat4 m)
 {
@@ -318,10 +310,7 @@ void mat4Copy(Mat4 out, const Mat4 m)
     }
 }
 
-/* The multiply routines expand every row and copy the inputs that may alias out. */
-#define COPY_MATRIX(out, m) \
-    COPY_ROW(out, m, 0); COPY_ROW(out, m, 1); \
-    COPY_ROW(out, m, 2); COPY_ROW(out, m, 3)
+/* The multiply routines expand every row and copy the inputs that may alias out. In place that is only m. */
 
 #define PRODUCT(a, b, r, c) \
     ((b)[0][c] * (a)[r][0] + (b)[1][c] * (a)[r][1] + \
@@ -337,6 +326,7 @@ void mat4Copy(Mat4 out, const Mat4 m)
     MULTIPLY_ROW(out, a, b, 0); MULTIPLY_ROW(out, a, b, 1); \
     MULTIPLY_ROW(out, a, b, 2); MULTIPLY_ROW(out, a, b, 3)
 
+/* Multiplies two 4x4 matrices (a * b); out may alias either input. */
 void mat4Multiply(Mat4 out, const Mat4 a, const Mat4 b)
 {
     Mat4 left, right;
@@ -346,6 +336,7 @@ void mat4Multiply(Mat4 out, const Mat4 a, const Mat4 b)
     MULTIPLY(out, left, right);
 }
 
+/* Replaces m with left * m. */
 void mat4PreMultiply(Mat4 m, const Mat4 left)
 {
     Mat4 right;
@@ -354,6 +345,7 @@ void mat4PreMultiply(Mat4 m, const Mat4 left)
     MULTIPLY(m, left, right);
 }
 
+/* Replaces m with m * right. */
 void mat4PostMultiply(Mat4 m, const Mat4 right)
 {
     Mat4 left;
@@ -362,6 +354,7 @@ void mat4PostMultiply(Mat4 m, const Mat4 right)
     MULTIPLY(m, left, right);
 }
 
+/* Invert a rigid transform into a separate matrix. Transpose the rotation and undo the translation. */
 void mat4InverseRigid(Mat4 out, const Mat4 m)
 {
     float x, y, z;
@@ -388,28 +381,30 @@ void mat4InverseRigid(Mat4 out, const Mat4 m)
 
 #define DOT_XY(v, m, c) ((m)[0][c] * (v)[0] + (m)[1][c] * (v)[1])
 
-void mat4Rotate(Vec3 out, const Vec3 v, const Mat4 m)
+/* Transforms a 3D direction vector by the upper 3x3 part of m; out may alias v. */
+void mat4TransformDirection(Vec3 out, const Vec3 v, const Mat4 m)
 {
-    Vec3 tmp;
+    Vec3 result;
 
-    tmp[0] = DOT_XY(v, m, 0) + m[2][0] * v[2];
-    tmp[1] = DOT_XY(v, m, 1) + m[2][1] * v[2];
-    tmp[2] = DOT_XY(v, m, 2) + m[2][2] * v[2];
-    out[0] = tmp[0];
-    out[1] = tmp[1];
-    out[2] = tmp[2];
+    result[0] = DOT_XY(v, m, 0) + m[2][0] * v[2];
+    result[1] = DOT_XY(v, m, 1) + m[2][1] * v[2];
+    result[2] = DOT_XY(v, m, 2) + m[2][2] * v[2];
+    out[0] = result[0];
+    out[1] = result[1];
+    out[2] = result[2];
 }
 
+/* Transforms a 3D point by m, including translation; out may alias v. */
 void mat4TransformPoint(Vec3 out, const Vec3 v, const Mat4 m)
 {
-    Vec3 tmp;
+    Vec3 result;
 
-    tmp[0] = DOT_XY(v, m, 0) + m[2][0] * v[2] + m[3][0];
-    tmp[1] = DOT_XY(v, m, 1) + m[2][1] * v[2] + m[3][1];
-    tmp[2] = DOT_XY(v, m, 2) + m[2][2] * v[2] + m[3][2];
-    out[0] = tmp[0];
-    out[1] = tmp[1];
-    out[2] = tmp[2];
+    result[0] = DOT_XY(v, m, 0) + m[2][0] * v[2] + m[3][0];
+    result[1] = DOT_XY(v, m, 1) + m[2][1] * v[2] + m[3][1];
+    result[2] = DOT_XY(v, m, 2) + m[2][2] * v[2] + m[3][2];
+    out[0] = result[0];
+    out[1] = result[1];
+    out[2] = result[2];
 }
 
 void vec4Set(Vec4 v, float x, float y, float z, float w)
@@ -431,28 +426,27 @@ void vec4Scale(Vec4 out, float scale, const Vec4 v)
 #define DOT_COLUMN4(v, m, c) \
     ((m)[0][c] * (v)[0] + (m)[1][c] * (v)[1] + (m)[2][c] * (v)[2] + (m)[3][c] * (v)[3])
 
+/* Multiplies row vector v by 4x4 matrix m; out may alias v. */
 void mat4Transform4(Vec4 out, const Vec4 v, const Mat4 m)
 {
-    Vec4 tmp;
+    Vec4 result;
 
-    tmp[0] = DOT_COLUMN4(v, m, 0);
-    tmp[1] = DOT_COLUMN4(v, m, 1);
-    tmp[2] = DOT_COLUMN4(v, m, 2);
-    tmp[3] = DOT_COLUMN4(v, m, 3);
-    out[0] = tmp[0];
-    out[1] = tmp[1];
-    out[2] = tmp[2];
-    out[3] = tmp[3];
+    result[0] = DOT_COLUMN4(v, m, 0);
+    result[1] = DOT_COLUMN4(v, m, 1);
+    result[2] = DOT_COLUMN4(v, m, 2);
+    result[3] = DOT_COLUMN4(v, m, 3);
+    out[0] = result[0];
+    out[1] = result[1];
+    out[2] = result[2];
+    out[3] = result[3];
 }
 
-/* Position and angles of a matrix. */
-
-/* Splits m into a position and three angles in degrees, the input of func_80010B54. */
-void func_800105F8(const Mat4 m, Pose *placement)
+/* Splits m into a position and three angles in degrees, the input of mat4FromPose. */
+void mat4ToPose(const Mat4 m, Pose *placement)
 {
     Vec3 row1, row2, negRow0, flat, side;
     float length;
-    float angle;  /* holds the cosine before the call */
+    float angle;  /* also holds the cosine for the pitch and roll calculations */
     float sideLength;
 
     placement->position[0] = m[3][0];
@@ -524,62 +518,64 @@ void func_800105F8(const Mat4 m, Pose *placement)
 
 /* Transforms and planes. */
 
-/* Row 3 and column 3 stay as they are. */
-void func_800108D8(Mat4 out, float a, float b, float c)
+/* Sets the upper 3x3 rotation from yaw, pitch and roll in degrees; row 3 and column 3 stay as they are. */
+void mat4SetAngles(Mat4 out, float yaw, float pitch, float roll)
 {
-    float sinA, cosA;
-    float sinB, cosB;
-    float sinC, cosC;
-    float cosAcosC, cosAsinC, sinAcosC, sinAsinC;
+    float sinYaw, cosYaw;
+    float sinPitch, cosPitch;
+    float sinRoll, cosRoll;
+    float cosYawCosRoll, cosYawSinRoll, sinYawCosRoll, sinYawSinRoll;
 
-    sinCosDegrees(a, &sinA, &cosA);
-    sinCosDegrees(b, &sinB, &cosB);
-    sinCosDegrees(c, &sinC, &cosC);
+    sinCosDegrees(yaw, &sinYaw, &cosYaw);
+    sinCosDegrees(pitch, &sinPitch, &cosPitch);
+    sinCosDegrees(roll, &sinRoll, &cosRoll);
 
-    cosAcosC = cosA * cosC;
-    cosAsinC = cosA * sinC;
-    sinAcosC = sinA * cosC;
-    sinAsinC = sinA * sinC;
+    cosYawCosRoll = cosYaw * cosRoll;
+    cosYawSinRoll = cosYaw * sinRoll;
+    sinYawCosRoll = sinYaw * cosRoll;
+    sinYawSinRoll = sinYaw * sinRoll;
 
-    out[0][0] = cosAcosC - sinAsinC * sinB;
-    out[0][1] = cosAsinC * sinB + sinAcosC;
-    out[0][2] = -sinC * cosB;
-    out[1][0] = -sinA * cosB;
-    out[1][1] = cosA * cosB;
-    out[1][2] = sinB;
-    out[2][0] = sinAcosC * sinB + cosAsinC;
-    out[2][1] = sinAsinC - cosAcosC * sinB;
-    out[2][2] = cosC * cosB;
+    out[0][0] = cosYawCosRoll - sinYawSinRoll * sinPitch;
+    out[0][1] = cosYawSinRoll * sinPitch + sinYawCosRoll;
+    out[0][2] = -sinRoll * cosPitch;
+    out[1][0] = -sinYaw * cosPitch;
+    out[1][1] = cosYaw * cosPitch;
+    out[1][2] = sinPitch;
+    out[2][0] = sinYawCosRoll * sinPitch + cosYawSinRoll;
+    out[2][1] = sinYawSinRoll - cosYawCosRoll * sinPitch;
+    out[2][2] = cosRoll * cosPitch;
 }
 
-void func_800109E8(Mat3 out, float a, float b, float c)
+/* Builds a 3x3 rotation matrix from yaw, pitch and roll in degrees. */
+void mat3FromAngles(Mat3 out, float yaw, float pitch, float roll)
 {
-    float sinA, cosA;
-    float sinB, cosB;
-    float sinC, cosC;
-    float cosAcosC, cosAsinC, sinAcosC, sinAsinC;
+    float sinYaw, cosYaw;
+    float sinPitch, cosPitch;
+    float sinRoll, cosRoll;
+    float cosYawCosRoll, cosYawSinRoll, sinYawCosRoll, sinYawSinRoll;
 
-    sinCosDegrees(a, &sinA, &cosA);
-    sinCosDegrees(b, &sinB, &cosB);
-    sinCosDegrees(c, &sinC, &cosC);
+    sinCosDegrees(yaw, &sinYaw, &cosYaw);
+    sinCosDegrees(pitch, &sinPitch, &cosPitch);
+    sinCosDegrees(roll, &sinRoll, &cosRoll);
 
-    cosAcosC = cosA * cosC;
-    cosAsinC = cosA * sinC;
-    sinAcosC = sinA * cosC;
-    sinAsinC = sinA * sinC;
+    cosYawCosRoll = cosYaw * cosRoll;
+    cosYawSinRoll = cosYaw * sinRoll;
+    sinYawCosRoll = sinYaw * cosRoll;
+    sinYawSinRoll = sinYaw * sinRoll;
 
-    out[0][0] = cosAcosC - sinAsinC * sinB;
-    out[0][1] = cosAsinC * sinB + sinAcosC;
-    out[0][2] = -sinC * cosB;
-    out[1][0] = -sinA * cosB;
-    out[1][1] = cosA * cosB;
-    out[1][2] = sinB;
-    out[2][0] = sinAcosC * sinB + cosAsinC;
-    out[2][1] = sinAsinC - cosAcosC * sinB;
-    out[2][2] = cosC * cosB;
+    out[0][0] = cosYawCosRoll - sinYawSinRoll * sinPitch;
+    out[0][1] = cosYawSinRoll * sinPitch + sinYawCosRoll;
+    out[0][2] = -sinRoll * cosPitch;
+    out[1][0] = -sinYaw * cosPitch;
+    out[1][1] = cosYaw * cosPitch;
+    out[1][2] = sinPitch;
+    out[2][0] = sinYawCosRoll * sinPitch + cosYawSinRoll;
+    out[2][1] = sinYawSinRoll - cosYawCosRoll * sinPitch;
+    out[2][2] = cosRoll * cosPitch;
 }
 
-void func_80010AF8(Mat4 out, float a, float b, float c)
+/* Builds a 4x4 rotation matrix from yaw, pitch and roll in degrees, with zero translation. */
+void mat4FromAngles(Mat4 out, float yaw, float pitch, float roll)
 {
     out[3][0] = 0.0f;
     out[3][1] = 0.0f;
@@ -588,11 +584,10 @@ void func_80010AF8(Mat4 out, float a, float b, float c)
     out[1][3] = 0.0f;
     out[2][3] = 0.0f;
     out[3][3] = 1.0f;
-    func_800108D8(out, a, b, c);
+    mat4SetAngles(out, yaw, pitch, roll);
 }
 
-/* placement holds a position and then three angles. */
-void func_80010B54(Mat4 out, const Pose *placement)
+void mat4FromPose(Mat4 out, const Pose *placement)
 {
     out[3][0] = placement->position[0];
     out[3][1] = placement->position[1];
@@ -601,11 +596,10 @@ void func_80010B54(Mat4 out, const Pose *placement)
     out[1][3] = 0.0f;
     out[2][3] = 0.0f;
     out[3][3] = 1.0f;
-    func_800108D8(out, placement->angles[0], placement->angles[1], placement->angles[2]);
+    mat4SetAngles(out, placement->angles[0], placement->angles[1], placement->angles[2]);
 }
 
-/* Scaling matrix. */
-void func_80010BBC(Mat4 out, float x, float y, float z)
+void mat4Scaling(Mat4 out, float x, float y, float z)
 {
     out[0][1] = 0.0f;
     out[0][2] = 0.0f;
@@ -625,8 +619,7 @@ void func_80010BBC(Mat4 out, float x, float y, float z)
     out[3][3] = 1.0f;
 }
 
-/* Translation matrix. */
-void func_80010C1C(Mat4 out, float x, float y, float z)
+void mat4Translation(Mat4 out, float x, float y, float z)
 {
     out[0][0] = 1.0f;
     out[1][1] = 1.0f;
@@ -646,8 +639,8 @@ void func_80010C1C(Mat4 out, float x, float y, float z)
     out[3][3] = 1.0f;
 }
 
-/* Rotation by angle degrees about the unit axis (x, y, z), so zz is 1 - xx - yy. */
-void func_80010C7C(Mat4 out, float angle, float x, float y, float z)
+/* Rotation by angle degrees about the unit axis (x, y, z), so zz is 1 - xx - yy. An axis near z or -z counts as it. */
+void mat4FromAxis(Mat4 out, float angle, float x, float y, float z)
 {
     float cosine, sine;
     float versine;
@@ -713,16 +706,16 @@ void func_80010C7C(Mat4 out, float angle, float x, float y, float z)
     out[3][3] = 1.0f;
 }
 
-void func_80010EC0(Mat4 out, float angle, float x, float y, float z, const Mat4 right)
+/* Rotates by angle degrees about the unit axis (x, y, z) and then applies right. */
+void mat4RotateFirst(Mat4 out, float angle, float x, float y, float z, const Mat4 right)
 {
     Mat4 rotation;
 
-    func_80010C7C(rotation, angle, x, y, z);
+    mat4FromAxis(rotation, angle, x, y, z);
     mat4Multiply(out, rotation, right);
 }
 
-/* Identity matrix. */
-void func_80010F10(Mat4 out)
+void mat4Identity(Mat4 out)
 {
     out[0][0] = 1.0f;
     out[1][1] = 1.0f;
@@ -742,16 +735,17 @@ void func_80010F10(Mat4 out)
     out[3][2] = 0.0f;
 }
 
-void func_80010F60(Mat4 out, const Mat4 left, float angle, float x, float y, float z)
+/* Applies left and then rotates by angle degrees about the unit axis (x, y, z). */
+void mat4RotateAfter(Mat4 out, const Mat4 left, float angle, float x, float y, float z)
 {
     Mat4 rotation;
 
-    func_80010C7C(rotation, angle, x, y, z);
+    mat4FromAxis(rotation, angle, x, y, z);
     mat4Multiply(out, left, rotation);
 }
 
 /* Scaling followed by m. */
-void func_80010FB4(Mat4 out, float x, float y, float z, const Mat4 m)
+void mat4ScaleFirst(Mat4 out, float x, float y, float z, const Mat4 m)
 {
     out[0][0] = m[0][0] * x;
     out[0][1] = m[0][1] * x;
@@ -772,7 +766,7 @@ void func_80010FB4(Mat4 out, float x, float y, float z, const Mat4 m)
 }
 
 /* Translation followed by m. */
-void func_80011088(Mat4 out, float x, float y, float z, const Mat4 m)
+void mat4TranslateFirst(Mat4 out, float x, float y, float z, const Mat4 m)
 {
     out[0][0] = m[0][0];
     out[0][1] = m[0][1];
@@ -792,8 +786,9 @@ void func_80011088(Mat4 out, float x, float y, float z, const Mat4 m)
     out[3][3] = x * m[0][3] + y * m[1][3] + z * m[2][3] + m[3][3];
 }
 
-/* Plane through three points: unit normal, then its dot product with a. */
-void func_800111BC(Vec4 plane, const Vec3 a, const Vec3 b, const Vec3 c)
+/* Plane through three points: unit normal, then its dot product with a. The normal stays short if they are almost
+ * on a line. */
+void planeFromPoints(Vec4 plane, const Vec3 a, const Vec3 b, const Vec3 c)
 {
     Vec3 ab, bc;
     float *normal = plane;
@@ -812,7 +807,7 @@ void func_800111BC(Vec4 plane, const Vec3 a, const Vec3 b, const Vec3 c)
 }
 
 /* Plane with the given normal through point. */
-void func_80011290(Vec4 plane, const Vec3 normal, const Vec3 point)
+void planeThroughPoint(Vec4 plane, const Vec3 normal, const Vec3 point)
 {
     plane[0] = normal[0];
     plane[1] = normal[1];
@@ -821,15 +816,17 @@ void func_80011290(Vec4 plane, const Vec3 normal, const Vec3 point)
     plane[3] = plane[0] * point[0] + plane[1] * point[1] + plane[2] * point[2];
 }
 
-void func_80011304(Node *object, float a, float b, float c)
+/* Sets the rotation of a node from yaw, pitch and roll in degrees, leaving its position. */
+void nodeSetAngles(Node *object, float yaw, float pitch, float roll)
 {
-    func_800109E8(object->state.transform, a, b, c);
+    mat3FromAngles(object->state.transform, yaw, pitch, roll);
     object->flags |= NODE_TRANSFORM_CHANGED;
 }
 
 /* Nodes and meshes. */
 
-void func_8001134C(Node *node, float x, float y, float z)
+/* Sets the translation row of a node's transform and marks it changed. */
+void nodeSetPosition(Node *node, float x, float y, float z)
 {
     node->state.transform[3][0] = x;
     node->state.transform[3][1] = y;
@@ -837,7 +834,8 @@ void func_8001134C(Node *node, float x, float y, float z)
     node->flags |= NODE_TRANSFORM_CHANGED;
 }
 
-void func_80011378(Node *node, const Mat4 m)
+/* Copy the first three columns, including the translation row, and mark the transform changed. */
+void nodeSetMatrix(Node *node, const Mat4 m)
 {
     node->state.transform[0][0] = m[0][0];
     node->state.transform[0][1] = m[0][1];
@@ -861,7 +859,8 @@ void func_80011378(Node *node, const Mat4 m)
     (m)[row][2] = (node)->state.transform[row][2]; \
     (m)[row][3] = (w)
 
-void func_800113E8(const Node *node, Mat4 m)
+/* Copies a node's 4x3 transform into a 4x4 matrix. */
+void nodeGetMatrix(const Node *node, Mat4 m)
 {
     GET_TRANSFORM_ROW(m, node, 0, 0.0f);
     GET_TRANSFORM_ROW(m, node, 1, 0.0f);
@@ -869,7 +868,8 @@ void func_800113E8(const Node *node, Mat4 m)
     GET_TRANSFORM_ROW(m, node, 3, 1.0f);
 }
 
-void func_80011468(const Node *node, Mat4 m)
+/* Duplicate of nodeGetMatrix present in the original binary. */
+void nodeCopyMatrix(const Node *node, Mat4 m)
 {
     GET_TRANSFORM_ROW(m, node, 0, 0.0f);
     GET_TRANSFORM_ROW(m, node, 1, 0.0f);
@@ -877,27 +877,30 @@ void func_80011468(const Node *node, Mat4 m)
     GET_TRANSFORM_ROW(m, node, 3, 1.0f);
 }
 
-void func_800114E8(Node *node, int selected)
+/* Sets the active child index of a choice node. */
+void nodeSelect(Node *node, int selected)
 {
     node->state.selected = selected;
 }
 
-int func_800114F0(const Node *node)
+/* Returns the active child index of a choice node. */
+int nodeGetSelected(const Node *node)
 {
     return node->state.selected;
 }
 
-int func_800114F8(const Node *node)
+int nodeGetType(const Node *node)
 {
     return node->type;
 }
 
-int func_80011500(const Node *node)
+int nodeCountChildren(const Node *node)
 {
     return node->count;
 }
 
-Node *func_80011508(const Node *node, int index)
+/* Returns the child node at index, or null if node is null. */
+Node *nodeGetChild(const Node *node, int index)
 {
     if (node == 0) {
         return 0;
@@ -905,26 +908,28 @@ Node *func_80011508(const Node *node, int index)
     return node->list.children[index];
 }
 
-int func_80011530(const Mesh *mesh)
+/* Returns the number of primitives (triangles, quads or strips) in a mesh. */
+int meshGetPrimitiveCount(const Mesh *mesh)
 {
     return mesh->primitiveCount;
 }
 
-int func_80011538(const Mesh *mesh)
+int meshGetPrimitiveType(const Mesh *mesh)
 {
     return mesh->primitiveType;
 }
 
-int *func_80011540(const Mesh *mesh)
+/* Returns the array of vertex counts per strip for a strip mesh. */
+int *meshGetStripLengths(const Mesh *mesh)
 {
     return mesh->stripLengths;
 }
 
 /* guess: set selects a vertex set. Any value but 0 yields null pointers. */
-void func_80011548(const Mesh *mesh, int set, void **vertices, unsigned short **indices)
+void meshGetVertices(const Mesh *mesh, int set, void **vertices, unsigned short **indices)
 {
     if (set == 0) {
-        *vertices = D_8013E500;
+        *vertices = gLevelVertices;
         *indices = mesh->indices;
     } else {
         *vertices = 0;
@@ -932,7 +937,8 @@ void func_80011548(const Mesh *mesh, int set, void **vertices, unsigned short **
     }
 }
 
-void func_80011574(const Mesh *mesh, float bounds[2][3])
+/* Copies a mesh's axis-aligned bounding box (minimum, then maximum) into bounds. */
+void meshGetBounds(const Mesh *mesh, float bounds[2][3])
 {
     bounds[0][0] = mesh->bounds[0][0];
     bounds[0][1] = mesh->bounds[0][1];
@@ -942,40 +948,41 @@ void func_80011574(const Mesh *mesh, float bounds[2][3])
     bounds[1][2] = mesh->bounds[1][2];
 }
 
-int func_800115A8(const Node *node)
+int nodeCountMeshes(const Node *node)
 {
     return node->count;
 }
 
-Mesh *func_800115B0(const Node *node, int index)
+Mesh *nodeGetMesh(const Node *node, int index)
 {
     return node->list.meshes[index];
 }
 
-void func_800115C4(Unk800115C4 *record, int index, void *value)
+/* All three callers pass 1. Other values leave the texture alone. */
+void surfaceSetTexture(Surface *surface, int index, void *texture)
 {
     if (index == 1) {
-        record->unk8 = value;
+        surface->texture = texture;
     }
 }
 
 /* View transforms. */
 
 /* Invert a rigid transform in place and turn its axes: y becomes -z, z becomes y. */
-void func_800115DC(Mat4 m)
+void mat4ToView(Mat4 m)
 {
     float x, y, z;
-    Mat4 tmp;
+    Mat4 copy;
 
-    COPY_MATRIX(tmp, m);
-    m[1][0] = tmp[0][1];
-    m[2][0] = tmp[0][2];
-    m[0][2] = -tmp[1][0];
-    m[1][2] = -tmp[1][1];
-    m[2][2] = -tmp[1][2];
-    m[0][1] = tmp[2][0];
-    m[1][1] = tmp[2][1];
-    m[2][1] = tmp[2][2];
+    COPY_MATRIX(copy, m);
+    m[1][0] = copy[0][1];
+    m[2][0] = copy[0][2];
+    m[0][2] = -copy[1][0];
+    m[1][2] = -copy[1][1];
+    m[2][2] = -copy[1][2];
+    m[0][1] = copy[2][0];
+    m[1][1] = copy[2][1];
+    m[2][1] = copy[2][2];
     x = m[3][0];
     y = m[3][1];
     z = m[3][2];
@@ -984,27 +991,30 @@ void func_800115DC(Mat4 m)
     m[3][2] = -(x * m[0][2] + y * m[1][2] + m[2][2] * z);
 }
 
-void func_80011738(ViewTransform *transform, const Vec3 position, const Vec3 angles)
+/* Sets the parent placement of a view transform and updates its view matrix. */
+void viewSetParentPose(ViewTransform *transform, const Vec3 position, const Vec3 angles)
 {
-    func_80010AF8(transform->parent, angles[0], angles[1], angles[2]);
-    mat4SetRow3(transform->parent, 3, position);
+    mat4FromAngles(transform->parent, angles[0], angles[1], angles[2]);
+    mat4SetRowVec3(transform->parent, 3, position);
     mat4Multiply(transform->view, transform->parent, transform->local);
-    func_800115DC(transform->view);
+    mat4ToView(transform->view);
 }
 
-void func_800117A4(ViewTransform *transform, const Vec3 position, const Vec3 angles)
+/* Sets the local placement of a view transform and updates its view matrix. */
+void viewSetLocalPose(ViewTransform *transform, const Vec3 position, const Vec3 angles)
 {
-    func_80010AF8(transform->local, angles[0], angles[1], angles[2]);
-    mat4SetRow3(transform->local, 3, position);
+    mat4FromAngles(transform->local, angles[0], angles[1], angles[2]);
+    mat4SetRowVec3(transform->local, 3, position);
     mat4Multiply(transform->view, transform->parent, transform->local);
-    func_800115DC(transform->view);
+    mat4ToView(transform->view);
 }
 
-void func_80011810(const ViewTransform *transform, Vec3 position, Vec3 angles)
+/* Reads position and angles from the local matrix of a view transform. */
+void viewGetLocalPose(const ViewTransform *transform, Vec3 position, Vec3 angles)
 {
     Pose pose;
 
-    func_800105F8(transform->local, &pose);
+    mat4ToPose(transform->local, &pose);
     position[0] = pose.position[0];
     position[1] = pose.position[1];
     position[2] = pose.position[2];
@@ -1032,7 +1042,8 @@ void func_80011810(const ViewTransform *transform, Vec3 position, Vec3 angles)
         COPY_COORDINATE(out, row, 3); \
     }
 
-void func_8001187C(ViewTransform *transform, const Mat4 local)
+/* Copies a matrix into transform->local and updates its view matrix. */
+void viewSetLocalMatrix(ViewTransform *transform, const Mat4 local)
 {
     const Vec4 *parent;
     const Vec4 *placement;
@@ -1046,7 +1057,7 @@ void func_8001187C(ViewTransform *transform, const Mat4 local)
     parent = transform->parent;
     placement = transform->local;
     mat4Multiply(view, parent, placement);
-    func_800115DC(view);
+    mat4ToView(view);
 }
 
 /*
@@ -1055,19 +1066,19 @@ void func_8001187C(ViewTransform *transform, const Mat4 local)
  * the low half of its big-endian argument slot (0x80011940..0x80011958).
  * The camera passes a full word at 0x8007C9E8.
  */
-short func_8001193C(Node *node, int index, int value, int unused3, int unused4)
+short nodeSetVisible(Node *node, int index, int value, int unused3, int unused4)
 {
     short bits;
     unsigned int address = (unsigned int)((unsigned char *)&value + sizeof(short));
 
-    node->flags &= 0xFF;
+    node->flags &= ~NODE_VISIBLE;
     bits = (unsigned int)*(short *)address << 8;
     node->flags |= bits;
     return bits;
 }
 
-/* guess: index is ignored. */
-short func_80011970(const Node *node, int index)
+/* Visibility occupies the high byte. guess: index was an argument in the original declaration. */
+short nodeGetVisible(const Node *node, int index)
 {
     short value = node->flags >> 8;
 

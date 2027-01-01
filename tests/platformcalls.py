@@ -33,7 +33,7 @@ ROUTINES = CALLBACKS | {
 CLOCK = ((0x800D3EB0, 24), (0x800E7FA8, 8))     # written by the scheduler
 STEP, RATE = 0x80190068, 0x800E90F0             # seconds per frame, counts per second
 PAUSED, STOPPED, OVERLAY, COUNTDOWN = 0x800DDE2C, 0x800DDE34, 0x800DDE40, 0x800DDE48
-OFF, LIST_STOPS = 0x1000, 0x40
+OFF, ACTOR_STOPS = 0x1000, 0x40
 STALE = (0xA1A1A1A1, 0xA2A2A2A2)                # a1 and a2 when a pass is called
 SCRATCH = (*range(reg.UC_MIPS_REG_V0, reg.UC_MIPS_REG_S0), reg.UC_MIPS_REG_T8, reg.UC_MIPS_REG_T9)
 
@@ -156,7 +156,7 @@ def exercise(results, sections):
                 raise ValueError(f"a handler called from {pc:08X} did not store its arguments")
 
         # A stopped list is passed over, but the next one still runs.
-        mem.store(PLAT + 4, "I", LIST_STOPS)
+        mem.store(PLAT + 4, "I", ACTOR_STOPS)
         mem.store(STOPPED, "I", 1)
         frame(UPDATE, [(FIELD_UPDATE, f0), SCHEDULE, SCHEDULE])
         turned[0] = field(0, 0, view, 15, 3)

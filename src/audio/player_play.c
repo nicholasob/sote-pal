@@ -1,16 +1,16 @@
 #include "sound.h"
 
 /* guess: the file name. PAL has padding on both sides of this function. */
-extern void func_800C7CDC(ALEventQueue *evtq, ALEvent *evt, int delta);
 
-void func_800BFF80(ALSndPlayer *sndp)
+/* Posts an event to start playing the targeted sound if it is currently stopped. */
+void soundPlayerPlay(ALSndPlayer *player)
 {
     ALEvent evt;
-    ALSoundState *sState = sndp->sndState;
+    ALSoundState *states = player->sndState;
 
-    if ((sState + sndp->target)->state == 0) {
-        evt.type = 0;
-        evt.msg.generic.snd = &sState[sndp->target];
-        func_800C7CDC(&sndp->evtq, &evt, 0);
+    if ((states + player->target)->state == PLAYBACK_STOPPED) {
+        evt.type = AUDIO_EVENT_PLAY;
+        evt.msg.generic.snd = &states[player->target];
+        audioEventQueuePost(&player->evtq, &evt, 0);
     }
 }

@@ -1,27 +1,30 @@
-#include "queue.h"
+#include "device.h"
 
 /* A one-message queue serializes access to the peripheral interface. */
-int D_800E9EA0 = 0;
-OSMesg D_80197D00[1];
-OSMesgQueue D_80197D08;
+int gCartAccessReady = 0;
+OSMesg gCartAccessMessages[1];
+OSMesgQueue gCartAccessQueue;   /* one-message queue used as a lock to serialize cartridge bus access */
 
-void func_800CB110(void)
+/* Initializes the single-slot lock queue that serializes cartridge bus access. */
+void cartAccessInit(void)
 {
-    D_800E9EA0 = 1;
-    func_800BE940(&D_80197D08, D_80197D00, 1);
-    func_800C4A90(&D_80197D08, 0, 0);
+    gCartAccessReady = 1;
+    messageQueueInit(&gCartAccessQueue, gCartAccessMessages, 1);
+    messageSend(&gCartAccessQueue, 0, QUEUE_NO_WAIT);
 }
 
-void func_800CB160(void)
+/* Acquires exclusive access to the cartridge bus via gCartAccessQueue. */
+void cartAccessAcquire(void)
 {
     OSMesg msg;
-    if (!D_800E9EA0) {
-        func_800CB110();
+    if (!gCartAccessReady) {
+        cartAccessInit();
     }
-    func_800BE6E0(&D_80197D08, &msg, 1);
+    messageReceive(&gCartAccessQueue, &msg, QUEUE_WAIT);
 }
 
-void func_800CB1A4(void)
+/* Releases exclusive access to the cartridge bus via gCartAccessQueue. */
+void cartAccessRelease(void)
 {
-    func_800C4A90(&D_80197D08, 0, 0);
+    messageSend(&gCartAccessQueue, 0, QUEUE_NO_WAIT);
 }

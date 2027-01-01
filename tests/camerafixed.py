@@ -11,7 +11,7 @@ from unicorn import mips_const as reg
 from closecamera import BLOCK_COUNT, BOXX_COUNT, ITEM_CEILING, TRAIN_COUNT
 from linked import CallBuffers, guarded_calls
 from placecalls import (
-    AREA_RESET, AREA_SIZE, COLLISION_STATE, ITEM_NEIGHBORS, ITEM_NODE_9, MESH_SIZE,
+    AREA_RESET, AREA_SIZE, COLLISION_STATE, ITEM_NEIGHBORS, ITEM_SCENERY, MESH_SIZE,
     NODE_MESHES, NODE_SIZE, RAY_BACKFACE, VERTEX_ARRAY,
 )
 from resources import RAM
@@ -23,7 +23,7 @@ FOLLOW = 0x8006A494             # func_8006A494, moves the free camera or gives 
 
 ROUTINES = {
     FRAME, FIXED, FOLLOW, 0x80069F98, 0x8006AB64, 0x80069F1C, 0x80069D54, 0x8007CBD0,
-    # Camera list and area items (src/camera.c, src/lookup.c, src/action_update.c)
+    # Camera list and area items (src/camera.c, src/area.c, src/area_collision.c)
     0x800096C0, 0x800097D8, 0x8000987C, 0x80009998, 0x8000AB00, 0x80019038, 0x8000D458,
     # Vectors and matrices
     0x8000EF6C, 0x8000F0A4, 0x8000F1E0, 0x8000F240, 0x8000F2C8, 0x8000F2F4, 0x8000F380,
@@ -49,14 +49,14 @@ PATH = 0x800E2944               # short D_800E2944, kind of the running path or 
 DEATH_TIME = 0x800E2320         # float D_800E2320, time left during death
 SIGHT = 0x800E231C              # float D_800E231C, guess: how far the player sees
 FRAME_TIME = 0x80190068         # double D_80190068
-LEVEL_FLAGS = 0x80113DF4        # D_80113100.unkCF4, without bit 0 walls do not push the near camera
+LEVEL_FLAGS = 0x80113DF4        # D_80113100.options, without LEVEL_WALLS walls do not push the near camera
 
 CAMERAS = 0x800D1380            # Camera *D_800D1380, the one in use, its number, D_800D138C, short D_800D1390 (by hand)
 CAMERA_SIZE = 0x80
 HAND_CAMERA, NEAR_CAMERA, BEHIND, FREE_CAMERA = 5, 6, 7, 9
 MOVE = 0x80112D20               # CameraMove D_80112D20
 
-AREA_FIXED_CAMERA = 0x400000    # guess: name as in src/flight_path.h
+AREA_FIXED_CAMERA = 0x400000    # guess: name as in src/human_camera.h
 ITEM_CAMERA = 0x21
 HUMAN_SIZE = 0x264
 HUMAN_LOOK = 0x108
@@ -170,7 +170,7 @@ def exercise(results, sections):
     point = mem.alloc(12)
     mem.store(point, "3f", -8.0, 2.0, 6.0)
     ceiling = (ITEM_CEILING, _bits(40.25))
-    hall = area((10.0, 20.0, 30.0), AREA_FIXED_CAMERA, ceiling, (ITEM_CAMERA, point), (ITEM_NODE_9, wall))
+    hall = area((10.0, 20.0, 30.0), AREA_FIXED_CAMERA, ceiling, (ITEM_CAMERA, point), (ITEM_SCENERY, wall))
     shaft = area((-12.5, 1.5, 100.0), AREA_FIXED_CAMERA, ceiling)
     yard = area((-30.0, -6.0, 12.0), AREA_FIXED_CAMERA)
     eyes = (-2.0, 1.0, 4.0)

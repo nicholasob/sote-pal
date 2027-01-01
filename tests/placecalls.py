@@ -4,7 +4,7 @@ import struct
 
 from linked import CallBuffers, guarded_calls
 
-LINK_NEGATIVE = 1
+LINK_JUMP = 1
 NO_LINK = 9999
 
 WAYPOINT_SIZE = 0x6C
@@ -16,29 +16,29 @@ MESH_SIZE = 0x24
 NODE_MESHES = 0x3064
 ITEM_FLOOR = 1
 ITEM_NEIGHBORS = 7
-ITEM_NODE_9 = 9
+ITEM_SCENERY = 9
 
-GROUND_BASE = 0x800DF6D4        # Vec3 D_800DF6D4 in src/navigation.c .data
-GROUND_DROP = 0x800DF6E4        # float D_800DF6E4 in src/navigation.c .data
+GROUND_BASE = 0x800DF6D4        # Vec3 D_800DF6D4 in src/boss.c .data
+GROUND_DROP = 0x800DF6E4        # float D_800DF6E4 in src/boss.c .data
 AREA_HEAD = 0x800D5AB0          # Area *D_800D5AB0
 AREA_RESET = 0x800D13B0         # int D_800D13B0
 RAY_BACKFACE = 0x800D1180       # int D_800D1180
 COLLISION_STATE = 0x800EFD00    # D_800EFD00..D_800EFD5F scratch globals
 VERTEX_ARRAY = 0x8013E500       # void *D_8013E500
 
-BUILD_PLACES = 0x8004011C       # func_8004011C (src/navigation.c)
-SNAP_GROUND = 0x8003E850        # func_8003E850 (src/navigation.c)
+BUILD_PLACES = 0x8004011C       # func_8004011C (src/boss.c)
+SNAP_GROUND = 0x8003E850        # func_8003E850 (src/boss.c)
 
 ROUTINES = {
-    # Target routines (src/navigation.c)
+    # Target routines (src/boss.c)
     BUILD_PLACES, SNAP_GROUND,
-    # Vector and math helpers (src/geometry.c, src/main/800BE510.c)
+    # Vector and math helpers (src/geometry.c, src/math/sqrt.c)
     0x8000EF4C, 0x8000EF6C, 0x8000F040, 0x8000F0A4,
     0x8000F1E0, 0x8000F240, 0x8000F2C8, 0x8000F2F4,
     0x800BE510,
-    # Area lookup and ground height (src/actions.c, src/lookup.c)
+    # Area lookup and ground height (src/area_floor.c, src/area.c)
     0x8000C570, 0x8000C454, 0x8000BDD4, 0x80019038,
-    # Raycast and empty-list world checks (src/particles.c, racer_contact.c, scenery.c, train.c)
+    # Raycast and empty-list world checks (src/particles.c, block.c, box.c, train.c)
     0x80065CF4, 0x80065738, 0x800656B8, 0x80065624,
     0x80035910, 0x80055048, 0x800A3BA8,
     # Mesh, triangle, intersection, plane and distance helpers
@@ -87,7 +87,7 @@ def exercise(results, sections):
     neighbors = alloc(8)
     store(neighbors, "II", area, 0)
     store(area, "I3fIhh", 1, 0.0, 0.0, 0.0, 0, 0, 0)
-    store(area + 0x18, "4B", ITEM_FLOOR, ITEM_NEIGHBORS, ITEM_NODE_9, 0)
+    store(area + 0x18, "4B", ITEM_FLOOR, ITEM_NEIGHBORS, ITEM_SCENERY, 0)
     store(area + 0x38, "4I", floor_node, neighbors, floor_node, 0)
 
     # Scratch buffers for direct func_8003E850 and func_8004011C calls.
@@ -184,7 +184,7 @@ def exercise(results, sections):
                     raise ValueError(f"points[{i}].flags[{j}]=0x{flags[j]:08X} overwritten on NO_LINK")
             else:
                 want_dest = abs(raw_link) - 1
-                want_flag = LINK_NEGATIVE if raw_link < 0 else 0
+                want_flag = LINK_JUMP if raw_link < 0 else 0
                 if links[j] != want_dest or flags[j] != want_flag:
                     raise ValueError(
                         f"points[{i}][{j}]: got (link={links[j]}, flag={flags[j]}), "

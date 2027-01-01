@@ -12,9 +12,9 @@
 .text
 .set noreorder
 .set noat
-.globl func_800C9A80
-.ent func_800C9A80
-func_800C9A80:
+.globl memoryZero
+.ent memoryZero
+memoryZero:
     /* Below 12 bytes, skip alignment/word setup and clear byte by byte. */
     slti    at, a1, BZERO_WORD_MIN
     bnez    at, .Lbyte_clear
@@ -70,4 +70,4 @@ func_800C9A80:
 .Ldone:
     jr      ra
      nop
-.end func_800C9A80
+.end memoryZero

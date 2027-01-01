@@ -1,45 +1,59 @@
+#include "render.h"
 #include "screen.h"
-#include "os/video.h"
 #include "viewport.h"
+#include "os/video.h"
 
-/* guess: the size and VI functions share one file. */
-#define BLACK 0x00010001        /* two pixels */
+/*
+ * The size of the picture on the screen.
+ *
+ * guess: the size and VI functions share one file.
+ */
 
-/* guess: the four modes are two pairs of equal resolutions. */
-short D_800D5BD0 = 0;
-ScreenMode D_800D5BD4[SCREEN_MODE_COUNT] = {
+#define BLACK 0x00010001            /* two opaque black RGBA5551 pixels */
+#define PAL_Y_SCALE_DEFAULT 0x400   /* 1.0 in 2.10 fixed point (unstretched PAL vertical scale) */
+#define PAL_VSTART_DEFAULT 0x5F0239 /* vStart of both fields in the default low PAL mode */
+#define SCREEN_CLOCK_OVERRIDE 0x2E6025C /* 48628316 Hz, distinct from the PAL clock in videoInit */
+
+/* Each pair starts at the same resolution. screenApplySize changes the selected entry.
+ * screenRequestSize refuses more pixels than gMostPixels, also the 640 by 300 that sequence.c asks for. */
+short gScreenMode = 0;
+ScreenMode gScreenModes[SCREEN_MODE_COUNT] = {
     { 320, 240, 16, 1, 1 },
     { 320, 240, 16, 1, 1 },
     { 640, 480, 16, 1, 4 },
     { 640, 480, 16, 1, 4 },
 };
-int D_800D5BFC = 1;
-short D_800D5C00[4] = { 320, 240, 320, 240 };
-int D_800D5C08 = 320 * 240;
-int D_800D5C0C = 320;
-int D_800D5C10 = 240;
+int gAntialiasing = 1;          /* nonzero enables antialiasing in material render modes */
+/* two preset width and height pairs selectable in the debug resolution menu */
+short gScreenSizePresets[4] = { 320, 240, 320, 240 };
+int gMostPixels = 320 * 240;
+int gScreenRequestedWidth = 320;    /* screen width requested by screenRequestSize */
+int gScreenRequestedHeight = 240;   /* screen height requested by screenRequestSize */
 /* guess: a second pair of dimensions precedes the call flag of
- * func_8001C2F0. No use distinguishes the two words from a pair. */
+ * screenApplySize. No use distinguishes the two words from a pair. */
 int D_800D5C14 = 320;
 int D_800D5C18 = 240;
 
-extern unsigned char D_800DE124; /* guess: pictures to wait for after a change */
-
-/* Clears the pictures after a change. Returns 1 if the size was passed on. */
-int func_8001C140(void)
+/*
+ * Clears the pictures while the screen is black. Returns 1 after a change of the size, which never happens:
+ * the first test also takes the 2 for which the second one waits.
+ */
+int screenClearWhileBlack(void)
 {
     unsigned int address;
 
-    if (D_800DE124 > 0) {
+    if (gScreenBlackFrames > 0) {
         for (address = MEMORY_END
-                 - (D_800D5BD4[D_800D5BD0].depth >> 3) * D_800D5C0C * PICTURE_COUNT * D_800D5C10;
+                 - (gScreenModes[gScreenMode].depth >> 3)
+                   * gScreenRequestedWidth * PICTURE_COUNT * gScreenRequestedHeight;
              address < MEMORY_END; address += 4) {
             *(unsigned int *)address = BLACK;
         }
         return 0;
-    } else if (D_800DE124 == 2) {
-        if (D_800D5C0C != D_800D5BD4[D_800D5BD0].width || D_800D5C10 != D_800D5BD4[D_800D5BD0].height) {
-            func_8001C2F0();
+    } else if (gScreenBlackFrames == 2) {
+        if (gScreenRequestedWidth != gScreenModes[gScreenMode].width
+            || gScreenRequestedHeight != gScreenModes[gScreenMode].height) {
+            screenApplySize();
             return 1;
         }
     }
@@ -47,80 +61,79 @@ int func_8001C140(void)
 }
 
 /* Asks for another size. Returns 1 if it is a new one that fits. */
-int func_8001C244(int width, int height)
+int screenRequestSize(int width, int height)
 {
-    if (width * height > D_800D5C08) {
+    if (width * height > gMostPixels) {
         return 0;
     }
-    if (width != D_800D5C0C || height != D_800D5C10) {
-        D_800D5C0C = width;
-        D_800D5C10 = height;
-        D_800DE124 = 3;
+    if (width != gScreenRequestedWidth || height != gScreenRequestedHeight) {
+        gScreenRequestedWidth = width;
+        gScreenRequestedHeight = height;
+        gScreenBlackFrames = 3;
         return 1;
     }
     return 0;
 }
 
 /* guess: a message for the developers, left empty here. */
-void func_8001C2B4(int *record, const char *text)
+void screenLogState(int *record, const char *text)
 {
 }
 
-/*
- * Chooses the size of the picture and passes it to the video interface.
- * guess: all names here.
- */
+/* Puts the chosen size of the picture into effect. */
 
-void *D_8018D000;
-unsigned char *D_8018D008[PICTURE_COUNT];
-VideoMode D_8018D018;
+void *gDepthImage;
+unsigned char *gFrameBuffers[PICTURE_COUNT];
+VideoMode gScreenDefaultVideoMode;  /* copy of the default PAL mode from the first screenApplySize. Nothing reads it */
 
-void func_8001C2C0(int *record)
+/* Empty stub called before and after system initialization and again after video setup. */
+void screenCaptureState(int *record)
 {
 }
 
-void func_8001C2C8(void)
+/* Restore the vertical settings in both fields of the PAL mode structure. */
+void screenResetVideoTiming(void)
 {
-    D_800E9170.fields[0].yScale = 0x400;
-    D_800E9170.fields[1].yScale = 0x400;
-    D_800E9170.fields[0].vStart = 0x5F0239;
-    D_800E9170.fields[1].vStart = 0x5F0239;
+    gVideoPalMode.fields[0].yScale = PAL_Y_SCALE_DEFAULT;
+    gVideoPalMode.fields[1].yScale = PAL_Y_SCALE_DEFAULT;
+    gVideoPalMode.fields[0].vStart = PAL_VSTART_DEFAULT;
+    gVideoPalMode.fields[1].vStart = PAL_VSTART_DEFAULT;
 }
 
 /* Passes the wanted size on, and finds the places of the three pictures. */
-void func_8001C2F0(void)
+void screenApplySize(void)
 {
     int width, height;
     int lineWidth, lines;
     int i;
     static int called = 0;
 
-    D_800D5BD4[D_800D5BD0].width = D_800D5C0C;
-    D_800D5BD4[D_800D5BD0].height = D_800D5C10;
-    width = D_800D5BD4[D_800D5BD0].width;
-    height = D_800D5BD4[D_800D5BD0].height;
+    gScreenModes[gScreenMode].width = gScreenRequestedWidth;
+    gScreenModes[gScreenMode].height = gScreenRequestedHeight;
+    width = gScreenModes[gScreenMode].width;
+    height = gScreenModes[gScreenMode].height;
     if (called == 0) {
-        D_8018D018 = D_800E9210[VI_PAL_DEFAULT];
-        D_800E916C = 0x2E6025C;
+        gScreenDefaultVideoMode = gVideoModes[VI_PAL_DEFAULT];
+        gVideoClock = SCREEN_CLOCK_OVERRIDE;
         called = 1;
     }
-    D_800E8F60.scale[0] = D_800E8F60.translate[0] = width * 2;
-    D_800E8F60.scale[1] = D_800E8F60.translate[1] = height * 2;
-    D_800E8F60.translate[2] = 0x1FF;
-    D_800E8F60.scale[2] = D_800E8F60.translate[2];
-    D_800E8F60.translate[3] = 0;
-    D_800E8F60.scale[3] = D_800E8F60.translate[3];
-    func_800C3140(FEATURE_DIVOT_ON);
-    if (D_800D5BD4[D_800D5BD0].dither) {
-        func_800C3140(FEATURE_DITHER_FILTER_ON);
+    gViewport.scale[0] = gViewport.translate[0] = width * 2;
+    gViewport.scale[1] = gViewport.translate[1] = height * 2;
+    gViewport.translate[2] = 0x1FF;
+    gViewport.scale[2] = gViewport.translate[2];
+    gViewport.translate[3] = 0;
+    gViewport.scale[3] = gViewport.translate[3];
+    videoSetFeatures(FEATURE_DIVOT_ON);
+    if (gScreenModes[gScreenMode].dither) {
+        videoSetFeatures(FEATURE_DITHER_FILTER_ON);
     } else {
-        func_800C3140(FEATURE_DITHER_FILTER_OFF);
+        videoSetFeatures(FEATURE_DITHER_FILTER_OFF);
     }
-    func_800C3140(FEATURE_GAMMA_OFF);
+    videoSetFeatures(FEATURE_GAMMA_OFF);
     for (i = 0; i < PICTURE_COUNT; i++) {
-        lineWidth = D_800D5BD4[D_800D5BD0].width;
-        lines = D_800D5BD4[D_800D5BD0].height;
-        D_8018D008[i] = (unsigned char *)(MEMORY_END - (D_800D5BD4[D_800D5BD0].depth >> 3)
+        lineWidth = gScreenModes[gScreenMode].width;
+        lines = gScreenModes[gScreenMode].height;
+        gFrameBuffers[i] = (unsigned char *)(MEMORY_END - (gScreenModes[gScreenMode].depth >> 3)
                                          * (i + 1) * lineWidth * lines);
     }
 }

@@ -36,7 +36,7 @@ BEAM_START_Z, FRAME_DT, FRAME_TIME, RNG_SEED = 0x8018F310, 0x80190068, 0x8019007
 
 BOSS_SIZE, TARGET_SIZE, HOME_SIZE, PART_SIZE = 0x7C8, 0x74, 0xA0, 0x80
 AREA_SIZE, NODE_SIZE, MESH_SIZE, WAYPOINT_SIZE, CLIP_SIZE = 0x2BC, 0x14, 0x24, 0x6C, 0x1C
-NODE_MESHES, ITEM_NEIGHBORS, ITEM_NODE_9, NO_LINK, HOME_STOPPED = 0x3064, 7, 9, 9999, 0x1000
+NODE_MESHES, ITEM_NEIGHBORS, ITEM_SCENERY, NO_LINK, ACTOR_OFF = 0x3064, 7, 9, 9999, 0x1000
 GLAD_TAG, HUMN_TAG = int.from_bytes(b"glad", "big"), int.from_bytes(b"Humn", "big")
 
 
@@ -89,7 +89,7 @@ def exercise(results, sections):
         mem.store(nbr, "II", area, 0)
         mem.store(area, "I3fIhh", aid, 0.0, 0.0, 0.0, 0, 0, 0)
         if node:
-            mem.store(area + 0x18, "3B", ITEM_NEIGHBORS, ITEM_NODE_9, 0)
+            mem.store(area + 0x18, "3B", ITEM_NEIGHBORS, ITEM_SCENERY, 0)
             mem.store(area + 0x38, "3I", nbr, node, 0)
         else:
             mem.store(area + 0x18, "2B", ITEM_NEIGHBORS, 0)
@@ -163,7 +163,7 @@ def exercise(results, sections):
     wall_scratch = ((COLLISION_STATE, 0x60),)
 
     # 1. Stage 1 caller outcomes via func_80051A44 -> func_8004A1B0 -> func_8003E168 -> func_80065DF0.
-    for label, kw in (("inactive home", dict(home_active=False)), ("stopped home", dict(home_flags=HOME_STOPPED))):
+    for label, kw in (("inactive home", dict(home_active=False)), ("stopped home", dict(home_flags=ACTOR_OFF))):
         setup(**kw)
         invoke(FRAME_STEP, boss)
         want_states(label, ())

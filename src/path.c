@@ -1,51 +1,53 @@
+#include "frame_time.h"
 #include "path.h"
 
 /*
- * Moves something along a path. The path is a cubic B-spline through numbered points.
- * guess: all names here.
+ * Moves something along a path. The path is a cubic B-spline: numbered points draw the
+ * curve along, but it does not go exactly through them.
  */
-PathPoint *D_800D5C20 = 0;
+PathPoint *gPathPoints = 0;
 
 /* The B-spline as a matrix, and its first and second derivative */
-Mat4 D_800D5C24 = {
+Mat4 gPathSplineMatrix = {
     { -1.0f / 6.0f,  0.5f,        -0.5f,        1.0f / 6.0f },
     {  0.5f,        -1.0f,         0.5f,        0.0f },
     { -0.5f,         0.0f,         0.5f,        0.0f },
     {  1.0f / 6.0f,  2.0f / 3.0f,  1.0f / 6.0f, 0.0f },
 };
 
-Mat4 D_800D5C64 = {
+Mat4 gPathTangentMatrix = {
     {  0.0f,  0.0f,  0.0f, 0.0f },
     { -0.5f,  1.5f, -1.5f, 0.5f },
     {  1.0f, -2.0f,  1.0f, 0.0f },
     { -0.5f,  0.0f,  0.5f, 0.0f },
 };
 
-Mat4 D_800D5CA4 = {
+Mat4 gPathBendMatrix = {
     {  0.0f,  0.0f,  0.0f, 0.0f },
     {  0.0f,  0.0f,  0.0f, 0.0f },
     { -1.0f,  3.0f, -3.0f, 1.0f },
     {  1.0f, -2.0f,  1.0f, 0.0f },
 };
-extern double D_80190068;       /* guess: duration of a frame */
 
 #define BLEND(weight, a, b, c, d, i) \
     ((a)[i] * (weight)[0] + (b)[i] * (weight)[1] + (c)[i] * (weight)[2] + (d)[i] * (weight)[3])
 
-void func_8001C4D0(int index, Vec3 position)
+/* Copies the world position of one path point. */
+void pathGetPointPosition(int index, Vec3 position)
 {
-    position[0] = D_800D5C20[index].position[0];
-    position[1] = D_800D5C20[index].position[1];
-    position[2] = D_800D5C20[index].position[2];
+    position[0] = gPathPoints[index].position[0];
+    position[1] = gPathPoints[index].position[1];
+    position[2] = gPathPoints[index].position[2];
 }
 
-int func_8001C520(int index)
+/* guess: returns the unused integer field at offset 0x50 of a path point. */
+int pathGetPointValue(int index)
 {
-    return D_800D5C20[index].unk50;
+    return gPathPoints[index].unk50;
 }
 
 /* Computes the wanted parts of the curve at t. */
-void func_8001C548(int parts, float t, const int *points, CurveState *out)
+void pathEvaluate(int parts, float t, const int *points, CurveState *out)
 {
     Vec4 power;
     Vec4 weight;
@@ -56,33 +58,33 @@ void func_8001C548(int parts, float t, const int *points, CurveState *out)
     power[2] = power[3] * t;
     power[1] = power[2] * t;
     power[0] = power[1] * t;
-    mat4Transform4(weight, power, D_800D5C24);
-    a = &D_800D5C20[points[0]].position[0];
-    b = &D_800D5C20[points[1]].position[0];
-    c = &D_800D5C20[points[2]].position[0];
-    d = &D_800D5C20[points[3]].position[0];
+    mat4Transform4(weight, power, gPathSplineMatrix);
+    a = &gPathPoints[points[0]].position[0];
+    b = &gPathPoints[points[1]].position[0];
+    c = &gPathPoints[points[2]].position[0];
+    d = &gPathPoints[points[3]].position[0];
     if (parts & CURVE_POSITION) {
         out->position[0] = BLEND(weight, a, b, c, d, 0);
         out->position[1] = BLEND(weight, a, b, c, d, 1);
         out->position[2] = BLEND(weight, a, b, c, d, 2);
     }
     if (parts & CURVE_UP) {
-        upA = &D_800D5C20[points[0]].up[0];
-        upB = &D_800D5C20[points[1]].up[0];
-        upC = &D_800D5C20[points[2]].up[0];
-        upD = &D_800D5C20[points[3]].up[0];
+        upA = &gPathPoints[points[0]].up[0];
+        upB = &gPathPoints[points[1]].up[0];
+        upC = &gPathPoints[points[2]].up[0];
+        upD = &gPathPoints[points[3]].up[0];
         out->up[0] = BLEND(weight, upA, upB, upC, upD, 0);
         out->up[1] = BLEND(weight, upA, upB, upC, upD, 1);
         out->up[2] = BLEND(weight, upA, upB, upC, upD, 2);
     }
     if (parts & CURVE_TANGENT) {
-        mat4Transform4(weight, power, D_800D5C64);
+        mat4Transform4(weight, power, gPathTangentMatrix);
         out->tangent[0] = BLEND(weight, a, b, c, d, 0);
         out->tangent[1] = BLEND(weight, a, b, c, d, 1);
         out->tangent[2] = BLEND(weight, a, b, c, d, 2);
     }
     if (parts & CURVE_BEND) {
-        mat4Transform4(weight, power, D_800D5CA4);
+        mat4Transform4(weight, power, gPathBendMatrix);
         out->bend[0] = BLEND(weight, a, b, c, d, 0);
         out->bend[1] = BLEND(weight, a, b, c, d, 1);
         out->bend[2] = BLEND(weight, a, b, c, d, 2);
@@ -90,7 +92,7 @@ void func_8001C548(int parts, float t, const int *points, CurveState *out)
 }
 
 /* Goes on to the next or the previous point. */
-void func_8001C9FC(short direction, PathFollower *follower)
+void pathStepPoint(short direction, PathFollower *follower)
 {
     PathPoint *last;
     int point;
@@ -98,7 +100,7 @@ void func_8001C9FC(short direction, PathFollower *follower)
     if (direction == FORWARD) {
         follower->atStart = 0;
         if (!follower->atEnd) {
-            last = &D_800D5C20[follower->points[3]];
+            last = &gPathPoints[follower->points[3]];
             if (last->nextCount == 0) {
                 point = -1;
                 follower->atEnd = 1;
@@ -118,7 +120,7 @@ void func_8001C9FC(short direction, PathFollower *follower)
     } else {
         follower->atEnd = 0;
         if (!follower->atStart) {
-            last = &D_800D5C20[follower->points[0]];
+            last = &gPathPoints[follower->points[0]];
             if (last->previousCount == 0) {
                 point = -1;
                 follower->atStart = 1;
@@ -139,12 +141,12 @@ void func_8001C9FC(short direction, PathFollower *follower)
 }
 
 /* Moves on by one frame and computes the curve there. */
-void func_8001CBEC(PathFollower *follower, CurveState *curve)
+void pathAdvance(PathFollower *follower, CurveState *curve)
 {
     float step;
 
     if ((follower->speed > 0.0f && !follower->atEnd) || (follower->speed < 0.0f && !follower->atStart)) {
-        step = follower->speed * D_80190068;
+        step = follower->speed * gFrameSeconds;
         if (follower->length < 0.0001f) {
             if (follower->length < 0.0f) {
                 step = 0.0f;
@@ -160,18 +162,18 @@ void func_8001CBEC(PathFollower *follower, CurveState *curve)
     }
     while (follower->t > 1.0f && !follower->atEnd) {
         follower->t -= 1.0f;
-        func_8001C9FC(FORWARD, follower);
+        pathStepPoint(FORWARD, follower);
     }
     while (follower->t < 0.0f && !follower->atStart) {
         follower->t += 1.0f;
-        func_8001C9FC(BACKWARD, follower);
+        pathStepPoint(BACKWARD, follower);
     }
-    func_8001C548(CURVE_POSITION | CURVE_TANGENT | CURVE_UP, follower->t, follower->points, curve);
+    pathEvaluate(CURVE_POSITION | CURVE_TANGENT | CURVE_UP, follower->t, follower->points, curve);
     follower->length = vec3Length(curve->tangent);
 }
 
 /* Moves on by one frame and builds the matrix of something that looks along the path. */
-void func_8001CDC8(PathFollower *follower, Mat4 out)
+void pathFollow(PathFollower *follower, Mat4 out)
 {
     Vec3 up;
     Vec3 side;
@@ -179,13 +181,13 @@ void func_8001CDC8(PathFollower *follower, Mat4 out)
     float length;               /* guess: saved separately before the tangent test */
     CurveState curve;
 
-    func_8001CBEC(follower, &curve);
+    pathAdvance(follower, &curve);
     length = vec3Length(curve.tangent);
     if (length < 0.0001) {
         if (follower->t < 0.5f) {
-            func_8001C548(CURVE_TANGENT, 0.001f, follower->points, &curve);
+            pathEvaluate(CURVE_TANGENT, 0.001f, follower->points, &curve);
         } else {
-            func_8001C548(CURVE_TANGENT, 0.999f, follower->points, &curve);
+            pathEvaluate(CURVE_TANGENT, 0.999f, follower->points, &curve);
         }
     }
     vec3Cross(side, curve.tangent, curve.up);
@@ -197,9 +199,9 @@ void func_8001CDC8(PathFollower *follower, Mat4 out)
     out[1][3] = 0.0f;
     out[2][3] = 0.0f;
     out[3][3] = 1.0f;
-    mat4SetRow3(out, 0, side);
-    mat4SetRow3(out, 1, curve.tangent);
-    mat4SetRow3(out, 2, up);
-    mat4GetRow3(out, 3, oldPosition);
-    mat4SetRow3(out, 3, curve.position);
+    mat4SetRowVec3(out, 0, side);
+    mat4SetRowVec3(out, 1, curve.tangent);
+    mat4SetRowVec3(out, 2, up);
+    mat4GetRowVec3(out, 3, oldPosition);
+    mat4SetRowVec3(out, 3, curve.position);
 }

@@ -1,6 +1,7 @@
 #include "controller.h"
+#include "device.h"
 
-/* guess: one channel of a pad read in the PIF command memory. */
+/* One command and reply per controller port. */
 typedef struct {
     unsigned char align;
     unsigned char sendSize;
@@ -11,35 +12,37 @@ typedef struct {
     signed char stickY;
 } ReadFormat;
 
-int func_800C1040(OSMesgQueue *queue)
+/* Starts an asynchronous PIF DMA read of controller buttons and stick positions. */
+int controllerStartRead(OSMesgQueue *queue)
 {
     int result = 0;
     int i;
 
-    func_800CA860();
-    if (D_80197C10 != COMMAND_READ) {
-        func_800C11AC();
-        result = func_800CA8D0(DMA_WRITE, &D_80197BD0);
-        func_800BE6E0(queue, 0, 1);
+    serialAccessAcquire();
+    if (gSerialPacketCommand != COMMAND_READ) {
+        controllerBuildReadPacket();
+        result = serialStartDma(DMA_WRITE, &gControllerBuffer);
+        messageReceive(queue, 0, QUEUE_WAIT);
     }
     for (i = 0; i < PIF_WORDS; i++) {
-        D_80197BD0.words[i] = 0xFF;
+        gControllerBuffer.words[i] = PIF_FILL_BYTE;
     }
-    D_80197BD0.packet.control = 0;
-    result = func_800CA8D0(DMA_READ, &D_80197BD0);
-    D_80197C10 = COMMAND_READ;
-    func_800CA8A4();
+    gControllerBuffer.packet.control = PIF_CONTROL_NONE;
+    result = serialStartDma(DMA_READ, &gControllerBuffer);
+    gSerialPacketCommand = COMMAND_READ;
+    serialAccessRelease();
     return result;
 }
 
-void func_800C1104(ControllerPad *pad)
+/* Unpacks button states and stick axes from gControllerBuffer into pad. */
+void controllerGetPads(ControllerPad *pad)
 {
     unsigned char *channel;
     ReadFormat format;
     int i;
 
-    channel = (unsigned char *)&D_80197BD0;
-    for (i = 0; i < D_80197C11; i++, channel += sizeof(ReadFormat), pad++) {
+    channel = (unsigned char *)&gControllerBuffer;
+    for (i = 0; i < gControllerPortCount; i++, channel += sizeof(ReadFormat), pad++) {
         format = *(ReadFormat *)channel;
         pad->error = CHANNEL_ERROR(format);
         if (pad->error == 0) {
@@ -50,25 +53,26 @@ void func_800C1104(ControllerPad *pad)
     }
 }
 
-void func_800C11AC(void)
+/* Fills gControllerBuffer with a PIF pad-read command for each polled port. */
+void controllerBuildReadPacket(void)
 {
     unsigned char *channel;
     ReadFormat format;
     int i;
 
-    channel = (unsigned char *)&D_80197BD0;
+    channel = (unsigned char *)&gControllerBuffer;
     for (i = 0; i < PIF_WORDS; i++) {
-        D_80197BD0.words[i] = 0;
+        gControllerBuffer.words[i] = 0;
     }
-    D_80197BD0.packet.control = 1;
-    format.align = 0xFF;
-    format.sendSize = 1;
-    format.receiveSize = 4;
+    gControllerBuffer.packet.control = PIF_CONTROL_EXECUTE;
+    format.align = PIF_FILL_BYTE;
+    format.sendSize = PAD_READ_SEND_BYTES;
+    format.receiveSize = PAD_READ_RECV_BYTES;
     format.command = COMMAND_READ;
     format.buttons = 0xFFFF;
     format.stickX = -1;
     format.stickY = -1;
-    for (i = 0; i < D_80197C11; i++) {
+    for (i = 0; i < gControllerPortCount; i++) {
         *(ReadFormat *)channel = format;
         channel += sizeof(ReadFormat);
     }

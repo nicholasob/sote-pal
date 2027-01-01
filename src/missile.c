@@ -1,23 +1,23 @@
+#include "actor_kinds.h"
 #include "actor_lists.h"
-#include "impact.h"
 #include "boss.h"
 #include "camera.h"
 #include "frame_time.h"
+#include "impact.h"
+#include "message_kinds.h"
 #include "missile.h"
-#include "node_state.h"
+#include "overlay.h"
 #include "particle_spawn.h"
+#include "ship.h"
+#include "shot.h"
 #include "sound_driver.h"
+#include "sound_ids.h"
+#include "terrain.h"
+#include "tie_flight.h"
 #include "trace.h"
+#include "transform.h"
 
-/* The missiles in the list 'Misl'. guess: all names here. */
-
-/* Kinds of missiles, by what they fly to */
-#define MISSILE_PLAYER 0        /* the ship 'TieF' or 'PRBT' that is best in front */
-#define MISSILE_PLAYER_LONG 1   /* the same with twice the time */
-#define MISSILE_AT_OUTR 2       /* 'OutR' proximity, guess: first actor of that kind */
-#define MISSILE_AT_STFT 3       /* the first 'Stft' */
-#define MISSILE_AIMED 4         /* what func_8005BA8C finds */
-#define MISSILE_AT_HUMAN 5      /* the player on foot */
+/* The missiles in the list 'Misl'. */
 
 /* Missile.state */
 #define MISSILE_FLIES 0
@@ -40,32 +40,16 @@ typedef struct Missile {
     Area *area;                 /* 0xA8 */
 } Missile;
 
-/* The other actors that are used here. Only their size and a few fields are known. */
-typedef struct TieFighter {
-    Actor actor;
-    char unk70[0xEC];
-} TieFighter;
-
+/* Only the size and actor header of 'PRBT' are used here. */
 typedef struct Probot {
     Actor actor;
     char unk70[0x1A4];
 } Probot;
 
-typedef struct FlashMessage {
-    int kind;                   /* 'Stds' */
+typedef struct StationHitMessage {
+    int kind;                   /* MESSAGE_STAR_DESTROYER_HIT */
     char unk4[0x1C];
-} FlashMessage;
-
-extern Actor *D_80114190;       /* guess: the first 'OutR' */
-extern ActorList D_801141F8;    /* 'PRBT' */
-extern Probot *D_80114220;
-extern ActorList D_80114288;    /* 'Stft' */
-extern Actor *D_801142B0;
-extern ActorList D_80114318;    /* 'TieF' */
-extern TieFighter *D_80114340;
-
-extern int D_800D13B4;
-extern int D_800D1180;          /* guess: tests also hit the back of a triangle */
+} StationHitMessage;
 
 #define NO_RETURN -2
 
@@ -75,87 +59,74 @@ extern int D_800D1180;          /* guess: tests also hit the back of a triangle 
 int D_800E2B90 = 0;
 int D_800E2B94 = 0;
 int D_800E2B98 = 0;
-int D_800E2B9C = 0;             /* missiles in use */
-int D_800E2BA0 = NO_RETURN;     /* camera to go back to after missile 0, or NO_RETURN */
+int gActiveMissiles = 0;                /* missiles in use */
+int gMissileReturnCamera = NO_RETURN;   /* camera to go back to after missile 0, or NO_RETURN */
 
-#define SHOW_NODE(node) func_8001193C(node, 0, 0xFFFF, 0, 0)
-#define HIDE_NODE(node) func_8001193C(node, 0, 0, 0, 0)
+void missileExplode(Missile *missile, int turn);
 
-#define SPRITE_FLASH -101       /* guess: cover the screen after the player's missile */
-#define SPRITE_NOISE -102
-
-void func_800093DC(short index, short x, short y);
-float func_800201F4(float x, float y, Vec3 normal, Vec3 slope, short kind);
-Vec4 *func_8005BA8C(const Vec3 origin, const Vec3 direction, int ignored, float *height, int flags, float minDot,
-                    float maxDist, Area *area, Actor **outActor);
-
-void func_8007F3D8(Missile *missile, int turn);
-
-/* Counts the times down. The player's missile has its own camera and a white flash. */
-void func_8007EA90(Missile *missile)
+/* Counts the times down. Missile 0 drives the missile camera: green tint in flight, orange flash on blast. */
+void missileUpdate(Missile *missile)
 {
-    int white;
+    int alpha;
 
     if (missile->state == MISSILE_EXPLODES) {
         if (missile->actor.id == 0) {
-            if (D_800D1388 == 0) {
-                white = (0.1 - missile->blast) / 0.1 * 255.0;
-                if (white > 255) {
-                    white = 255;
+            if (gCameraIndex == CAMERA_MISSILE) {
+                alpha = (0.1 - missile->blast) / 0.1 * 255.0;
+                if (alpha > 255) {
+                    alpha = 255;
                 }
-                if (white < 0) {
-                    white = 0;
+                if (alpha < 0) {
+                    alpha = 0;
                 }
-                func_800093DC(SPRITE_FLASH, 255, 164);
-                func_800093DC(SPRITE_NOISE, 0, white);
+                overlaySetPosition(COVER_RED_GREEN, 255, 164);
+                overlaySetPosition(COVER_BLUE_ALPHA, 0, alpha);
             } else {
-                func_800093DC(SPRITE_FLASH, 0, 0);
-                func_800093DC(SPRITE_NOISE, 0, 0);
+                overlaySetPosition(COVER_RED_GREEN, 0, 0);
+                overlaySetPosition(COVER_BLUE_ALPHA, 0, 0);
             }
         }
-        missile->blast -= D_80190068;
+        missile->blast -= gFrameSeconds;
         if (missile->blast <= 0.0f) {
-            if (missile->actor.id == 0 && D_800E2BA0 != NO_RETURN) {
-                if (D_800D1388 == 0) {
-                    D_800D13B4 = 1;
-                    func_80009998(D_800E2BA0);
+            if (missile->actor.id == 0 && gMissileReturnCamera != NO_RETURN) {
+                if (gCameraIndex == CAMERA_MISSILE) {
+                    gForgetArea = 1;
+                    cameraSwitch(gMissileReturnCamera);
                 }
-                func_800093DC(SPRITE_FLASH, 0, 0);
-                func_800093DC(SPRITE_NOISE, 0, 0);
-                D_800E2BA0 = NO_RETURN;
+                overlaySetPosition(COVER_RED_GREEN, 0, 0);
+                overlaySetPosition(COVER_BLUE_ALPHA, 0, 0);
+                gMissileReturnCamera = NO_RETURN;
             }
             missile->state = MISSILE_FREE;
-            D_800E2B9C--;
+            gActiveMissiles--;
         }
     } else if (missile->state == MISSILE_FLIES) {
         if (missile->actor.id == 0) {
-            if (D_800D1388 == 0) {
-                func_800093DC(SPRITE_FLASH, 0, 255);
-                func_800093DC(SPRITE_NOISE, 0, 32);
+            if (gCameraIndex == CAMERA_MISSILE) {
+                overlaySetPosition(COVER_RED_GREEN, 0, 255);
+                overlaySetPosition(COVER_BLUE_ALPHA, 0, 32);
             } else {
-                func_800093DC(SPRITE_FLASH, 0, 0);
-                func_800093DC(SPRITE_NOISE, 0, 0);
+                overlaySetPosition(COVER_RED_GREEN, 0, 0);
+                overlaySetPosition(COVER_BLUE_ALPHA, 0, 0);
             }
         }
-        missile->time -= D_80190068;
+        missile->time -= gFrameSeconds;
         if (missile->time <= 0.0f) {
-            func_8007F3D8(missile, 1);
+            missileExplode(missile, 1);
         }
-    } else if (missile->actor.id == 0 && D_800E2BA0 != NO_RETURN) {
-        func_80009998(D_800E2BA0);
-        func_800093DC(SPRITE_FLASH, 0, 0);
-        func_800093DC(SPRITE_NOISE, 0, 0);
-        D_800E2BA0 = NO_RETURN;
+    } else if (missile->actor.id == 0 && gMissileReturnCamera != NO_RETURN) {
+        cameraSwitch(gMissileReturnCamera);
+        overlaySetPosition(COVER_RED_GREEN, 0, 0);
+        overlaySetPosition(COVER_BLUE_ALPHA, 0, 0);
+        gMissileReturnCamera = NO_RETURN;
     }
 }
 
 #define ADD_TO3(out, v) \
     (out)[0] += (v)[0]; (out)[1] += (v)[1]; (out)[2] += (v)[2]
 
-#define DOT3(a, b) ((a)[0] * (b)[0] + (a)[1] * (b)[1] + (a)[2] * (b)[2])
-
 /* Starts a missile at the offset in the axes of the matrix. The result is 0 if all of them fly. */
-int func_8007ED74(const Mat4 matrix, const Vec3 offset, float strength, float scale, short kind, void *owner)
+int missileFire(const Mat4 matrix, const Vec3 offset, float speed, float scale, short kind, void *owner)
 {
     Missile *missile;
     Actor *launcher;            /* guess: the owner as an actor, and its flags below */
@@ -170,107 +141,113 @@ int func_8007ED74(const Mat4 matrix, const Vec3 offset, float strength, float sc
     int flags;
     float best;
     float facing;
-    float distance;
+    float distanceSquared;
     int index;
     int i;
     Actor *hitActor;
 
+    /* With the missile camera switched on in the options,
+     * the camera flies along with a missile of Dash, but only with the first in the list. */
     index = 0;
-    while (index < D_80114138.count && ((Missile *)D_80114160)[index].state != MISSILE_FREE) {
+    while (index < gMissileList.count && ((Missile *)gMissiles)[index].state != MISSILE_FREE) {
         index++;
     }
-    if (index >= D_80114138.count) {
+    if (index >= gMissileList.count) {
         return 0;
     }
-    missile = (Missile *)((char *)D_80114160 + index * sizeof(Missile));
-    if (index == 0 && (D_80113100.unkCF4 & 2) && D_800D1388 != 0 && owner != 0 && ((Actor *)owner)->kind == 'Humn') {
-        D_800E2BA0 = D_800D1388;
-        func_80009998(0);
+    missile = (Missile *)((char *)gMissiles + index * sizeof(Missile));
+    if (index == 0 && (gLevelState.options & LEVEL_MISSILE_CAMERA) && gCameraIndex != CAMERA_MISSILE && owner != 0
+            && ((Actor *)owner)->kind == KIND_HUMAN) {
+        gMissileReturnCamera = gCameraIndex;
+        cameraSwitch(CAMERA_MISSILE);
     }
-    mat4Rotate(place, offset, matrix);
-    D_800E2B9C++;
+    mat4TransformDirection(place, offset, matrix);
+    gActiveMissiles++;
     COPY_MATRIX(missile->actor.matrix, matrix);
     ADD_TO3(missile->actor.matrix[3], place);
     COPY3(missile->heading, matrix[1]);
     COPY3(missile->up, matrix[2]);
-    missile->speed = strength;
+    missile->speed = speed;
     missile->state = MISSILE_FLIES;
     missile->target = 0;
     missile->area = 0;
     missile->kind = kind;
     missile->height = 0;
-    if (kind == MISSILE_PLAYER || kind == MISSILE_PLAYER_LONG) {
-        func_800072C0(16, 7, 0.25f, 32000, 0);
-        if (kind == MISSILE_PLAYER) {
+    if (kind == MISSILE_OUTRIDER || kind == MISSILE_OUTRIDER_LONG) {
+        soundPlay(SOUND_LAUNCH, 7, 0.25f, 32000, 0);
+        if (kind == MISSILE_OUTRIDER) {
             missile->time = 5;
         } else {
             missile->time = 10.0f;
         }
+        /* A missile of the ship flies to the fighter closest to the line of fire, at most 45 degrees off.
+         * A probe ahead within 5000 goes first. */
         best = 0.707f;
-        for (i = 0; i < D_80114318.count; i++) {
-            fighter = (TieFighter *)((char *)D_80114340 + i * sizeof(TieFighter));
-            SUBTRACT3(way, fighter->actor.matrix[3], matrix[3]);
+        for (i = 0; i < gTieFighterList.count; i++) {
+            fighter = (TieFighter *)((char *)gTieFighters + i * sizeof(TieFighter));
+            SUBTRACT3(way, fighter->place.matrix[3], matrix[3]);
             vec3Normalize(way);
             facing = DOT3(way, matrix[1]);
-            distance = vec3DistanceSquared(fighter->actor.matrix[3], matrix[3]);
+            distanceSquared = vec3DistanceSquared(fighter->place.matrix[3], matrix[3]);
             if (facing > best) {
-                missile->target = fighter->actor.matrix;
+                missile->target = fighter->place.matrix;
                 best = facing;
                 missile->height = 0.0f;
             }
             missile->actor.radius = 1.0f;
         }
         best = 25000000.0f;
-        for (i = 0; i < D_801141F8.count; i++) {
-            probot = (Probot *)((char *)D_80114220 + i * sizeof(Probot));
+        for (i = 0; i < gProbeList.count; i++) {
+            probot = (Probot *)((char *)gProbes + i * sizeof(Probot));
             SUBTRACT3(way, probot->actor.matrix[3], matrix[3]);
             way[2] += 50.0;
             vec3Normalize(way);
             facing = DOT3(way, matrix[1]);
-            distance = vec3DistanceSquared(probot->actor.matrix[3], matrix[3]);
-            if (facing > 0.707 && distance < best) {
+            distanceSquared = vec3DistanceSquared(probot->actor.matrix[3], matrix[3]);
+            if (facing > 0.707 && distanceSquared < best) {
                 missile->target = probot->actor.matrix;
-                best = distance;
+                best = distanceSquared;
                 missile->height = 50.0f;
             }
             missile->actor.radius = 1.0f;
         }
-    } else if (kind == MISSILE_AT_STFT) {
-        func_800072C0(0, 4, 0.25f, 32000, 0);
-        if (D_80114288.count > 0) {
+    } else if (kind == MISSILE_AT_SHIP) {
+        soundPlay(SOUND_BLAST, 4, 0.25f, 32000, 0);
+        if (gShipList.count > 0) {
             missile->time = 5;
-            target = D_801142B0;
+            target = gShips;
             missile->target = target->matrix;
             missile->actor.radius = 2.0f;
             missile->actor.hitRadius = 5.0f;
             missile->actor.top = 5.0f;
             missile->actor.bottom = -5.0f;
         }
-    } else if (kind == MISSILE_AT_OUTR) {
+    } else if (kind == MISSILE_AT_OUTRIDER) {
         missile->time = 2.0f;
-        target = D_80114190;
+        target = gOutriders;
         missile->target = target->matrix;
-    } else if (kind == MISSILE_AIMED) {
+    } else if (kind == MISSILE_SEEKER) {
+        /* Dash's seeker flies to the nearest target ahead. propFindTarget squares the 500, so nothing is too far. */
         missile->time = 5;
         COPY3(point, missile->actor.matrix[3]);
-        area = func_8000C570(0, point, base, 0, 0);
+        area = areaPutOnFloor(0, point, base, 0, 0);
         missile->area = area;
-        missile->target = func_8005BA8C(missile->actor.matrix[3], missile->actor.matrix[1], 'Misl', &missile->height,
-                                        1, 0.7071f, 500.0f, area, &hitActor);
+        missile->target = propFindTarget(missile->actor.matrix[3], missile->actor.matrix[1], KIND_MISSILE,
+                                         &missile->height, FIND_NEAREST, 0.7071f, 500.0f, area, &hitActor);
         launcher = owner;
         flags = launcher->flags;
         if (!flags & 4) { /* never true, the ! comes first */
         }
-    } else if (kind == MISSILE_AT_HUMAN) {
+    } else if (kind == MISSILE_AT_DASH) {
         missile->time = 2.5f;
-        missile->target = func_800266CC('Humn', 0)->matrix;
+        missile->target = actorGet(KIND_HUMAN, 0)->matrix;
     }
     missile->owner = owner;
     return 1;
 }
 
 /* Lets a missile explode. With turn its matrix turns away from the camera. */
-void func_8007F3D8(Missile *missile, int turn)
+void missileExplode(Missile *missile, int turn)
 {
     Mat4 matrix;
     Vec3 way;
@@ -280,11 +257,11 @@ void func_8007F3D8(Missile *missile, int turn)
         missile->actor.radius = -1.0f;
         missile->blast = 0.1f;
         missile->target = 0;
-        func_8000743C(0, 4, 1.0f, 32000, missile->actor.matrix[3], 0);
-        if (turn && (missile->actor.id != 0 || D_800D1388 != 0)) {
+        soundPlayAt(SOUND_BLAST, 4, 1.0f, 32000, missile->actor.matrix[3], 0);
+        if (turn && (missile->actor.id != 0 || gCameraIndex != CAMERA_MISSILE)) {
             COPY_MATRIX(matrix, missile->actor.matrix);
-            way[0] = matrix[3][0] - D_80113100.camera.position[0];
-            way[1] = matrix[3][1] - D_80113100.camera.position[1];
+            way[0] = matrix[3][0] - gLevelState.camera.position[0];
+            way[1] = matrix[3][1] - gLevelState.camera.position[1];
             way[2] = 0;
             vec3Normalize(way);
             COPY3(matrix[1], way);
@@ -304,11 +281,12 @@ void func_8007F3D8(Missile *missile, int turn)
     }
 }
 
-/* Lets a missile explode on a surface. */
-void func_8007F630(Missile *missile, const Vec3 normal)
+/* Lets a missile explode on a surface. More than 4800 from the axis of the Skyhook and above -906, it sends
+ * MESSAGE_STAR_DESTROYER_HIT to the ship, which then shows HIT_STAR_DESTROYER. */
+void missileExplodeOnSurface(Missile *missile, const Vec3 normal)
 {
     Mat4 matrix;
-    FlashMessage message;
+    StationHitMessage message;
 
     COPY_MATRIX(matrix, missile->actor.matrix);
     COPY3(matrix[1], normal);
@@ -326,18 +304,18 @@ void func_8007F630(Missile *missile, const Vec3 normal)
     vec3Normalize(matrix[0]);
     vec3Normalize(matrix[2]);
     COPY_MATRIX(missile->actor.matrix, matrix);
-    func_8007F3D8(missile, 0);
+    missileExplode(missile, 0);
     if (missile->actor.matrix[3][2] > -906.0f
         && missile->actor.matrix[3][0] * missile->actor.matrix[3][0]
                    + missile->actor.matrix[3][1] * missile->actor.matrix[3][1]
                > 23040000.0) {
-        message.kind = 'Stds';
-        func_800267BC('Stft', &message);
+        message.kind = MESSAGE_STAR_DESTROYER_HIT;
+        actorSendAll(KIND_SHIP, &message);
     }
 }
 
 /* Tilts a missile into its turn. */
-void func_8007F87C(Missile *missile, Vec3 up, Vec3 side, float turn)
+void missileTilt(Missile *missile, Vec3 up, Vec3 side, float turn)
 {
     Vec3 tilt;
 
@@ -355,20 +333,20 @@ void func_8007F87C(Missile *missile, Vec3 up, Vec3 side, float turn)
 
 /* The place after this frame */
 #define FIND_END(missile) \
-    end[0] = (missile)->actor.matrix[3][0] + (missile)->heading[0] * (D_80190068 * (missile)->speed); \
-    end[1] = (missile)->actor.matrix[3][1] + (missile)->heading[1] * (D_80190068 * (missile)->speed); \
-    end[2] = (missile)->actor.matrix[3][2] + (missile)->heading[2] * (D_80190068 * (missile)->speed)
+    end[0] = (missile)->actor.matrix[3][0] + (missile)->heading[0] * (gFrameSeconds * (missile)->speed); \
+    end[1] = (missile)->actor.matrix[3][1] + (missile)->heading[1] * (gFrameSeconds * (missile)->speed); \
+    end[2] = (missile)->actor.matrix[3][2] + (missile)->heading[2] * (gFrameSeconds * (missile)->speed)
 
 /* Flies on to the target and explodes when something is near or in the way. */
-void func_8007F954(Missile *missile)
+void missileUpdateLate(Missile *missile)
 {
     Vec3 side;
     Vec3 end;
     Vec3 start;
 
     /* guess: local timing, steering and collision settings. */
-    const double playerDelay = 0.2, aimedDelay = 0.5, humanDelay = 0.4;
-    const double playerRise = 2.0, playerTurn = 2.5;
+    const double outriderDelay = 0.2, seekerDelay = 0.5, bossDelay = 0.4;
+    const double outriderRise = 2.0, outriderTurn = 2.5;
     const double longRise = 4.0, longTurn = 5.0;
     const float traceRadius = 2.0f;
 
@@ -378,11 +356,11 @@ void func_8007F954(Missile *missile)
     Vec3 rise;
     Vec3 up;
     Vec3 oldSide;
-    float roll;
+    float turn;
     float lift;
+    float pitch;
     float volume;
-    float loudness;
-    float left;
+    float elapsed;
     float strength;
     Vec3 hit;
     Vec3 normal;
@@ -395,7 +373,7 @@ void func_8007F954(Missile *missile)
     ImpactMessage message;
     int isStraight;
     Area *hitArea;
-    const float patrolClearance = 20.0f, hitOffset = 0.2f;
+    const float terrainClearance = 20.0f, hitOffset = 0.2f;
     float limit;
     Vec3 point;
     Vec3 base;
@@ -404,22 +382,23 @@ void func_8007F954(Missile *missile)
         return;
     }
     COPY3(start, missile->actor.matrix[3]);
+    /* A missile flies straight at first, and all the way if it has no target or is of a kind that does not steer. */
     if (missile->target == 0) {
         isStraight = 1;
-    } else if (missile->kind == MISSILE_PLAYER || missile->kind == MISSILE_PLAYER_LONG) {
-        if (5.0 - missile->time < playerDelay) {
+    } else if (missile->kind == MISSILE_OUTRIDER || missile->kind == MISSILE_OUTRIDER_LONG) {
+        if (5.0 - missile->time < outriderDelay) {
             isStraight = 1;
         } else {
             isStraight = 0;
         }
-    } else if (missile->kind == MISSILE_AIMED) {
-        if (5.0 - missile->time < aimedDelay) {
+    } else if (missile->kind == MISSILE_SEEKER) {
+        if (5.0 - missile->time < seekerDelay) {
             isStraight = 1;
         } else {
             isStraight = 0;
         }
-    } else if (missile->kind == MISSILE_AT_HUMAN) {
-        if (2.5 - missile->time < humanDelay) {
+    } else if (missile->kind == MISSILE_AT_DASH) {
+        if (2.5 - missile->time < bossDelay) {
             isStraight = 1;
         } else {
             isStraight = 0;
@@ -435,6 +414,7 @@ void func_8007F954(Missile *missile)
         COPY3(missile->actor.matrix[2], missile->up);
         COPY3(missile->actor.matrix[3], end);
     } else {
+        /* Then it steers to its target and leans into the turn. How sharply it turns depends on its kind. */
         COPY3(up, missile->up);
         COPY3(oldSide, missile->actor.matrix[0]);
         SUBTRACT3(way, missile->target[3], missile->actor.matrix[3]);
@@ -447,20 +427,21 @@ void func_8007F954(Missile *missile)
         vec3Cross(rise, side, missile->heading);
         vec3Normalize(rise);
         vec3Normalize(side);
-        if (missile->kind == MISSILE_AIMED || missile->kind == MISSILE_AT_HUMAN) {
-            vec3Scale(rise, D_80190068 * 2.0, rise);
-            vec3Scale(side, D_80190068 * 3.0, side);
-        } else if (missile->kind == MISSILE_PLAYER) {
-            vec3Scale(rise, D_80190068 * playerRise, rise);
-            vec3Scale(side, D_80190068 * playerTurn, side);
-        } else if (missile->kind == MISSILE_PLAYER_LONG) {
-            vec3Scale(rise, D_80190068 * longRise, rise);
-            vec3Scale(side, D_80190068 * longTurn, side);
+        if (missile->kind == MISSILE_SEEKER || missile->kind == MISSILE_AT_DASH) {
+            /* Dash's Seekers and the bosses' missiles share the same pitch and yaw rates. */
+            vec3Scale(rise, gFrameSeconds * 2.0, rise);
+            vec3Scale(side, gFrameSeconds * 3.0, side);
+        } else if (missile->kind == MISSILE_OUTRIDER) {
+            vec3Scale(rise, gFrameSeconds * outriderRise, rise);
+            vec3Scale(side, gFrameSeconds * outriderTurn, side);
+        } else if (missile->kind == MISSILE_OUTRIDER_LONG) {
+            vec3Scale(rise, gFrameSeconds * longRise, rise);
+            vec3Scale(side, gFrameSeconds * longTurn, side);
         }
         lift = aim[2] - missile->heading[2];
-        roll = missile->heading[0] * aim[1] - missile->heading[1] * aim[0];
+        turn = missile->heading[0] * aim[1] - missile->heading[1] * aim[0];
         vec3Scale(rise, lift, rise);
-        vec3Scale(side, roll, side);
+        vec3Scale(side, turn, side);
         missile->heading[0] = missile->heading[0] + rise[0];
         missile->heading[1] = missile->heading[1] + rise[1];
         missile->heading[2] = missile->heading[2] + rise[2];
@@ -468,99 +449,106 @@ void func_8007F954(Missile *missile)
         missile->heading[1] -= side[1];
         missile->heading[2] -= side[2];
         vec3Normalize(missile->heading);
-        func_8007F87C(missile, up, side, roll);
+        missileTilt(missile, up, side, turn);
         FIND_END(missile);
         COPY3(missile->actor.matrix[0], side);
         COPY3(missile->actor.matrix[1], missile->heading);
         COPY3(missile->actor.matrix[2], missile->up);
         COPY3(missile->actor.matrix[3], end);
     }
-    if (missile->kind == MISSILE_AIMED || missile->kind == MISSILE_AT_HUMAN) {
-        volume = 0.5f;
-        loudness = 20000.0f;
+    if (missile->kind == MISSILE_SEEKER || missile->kind == MISSILE_AT_DASH) {
+        pitch = 0.5f;
+        volume = 20000.0f;
         if (!isStraight) {
-            volume = 1.0f;
-            loudness = 32000.0f;
+            pitch = 1.0f;
+            volume = 32000.0f;
         } else {
-            left = 5.0 - missile->time;
-            if (left < aimedDelay) {
-                volume += aimedDelay - left;
+            elapsed = 5.0 - missile->time;
+            if (elapsed < seekerDelay) {
+                pitch += seekerDelay - elapsed;
             }
         }
-        func_8000743C(19, 4, volume * 0.25, loudness, missile->actor.matrix[3], 1);
+        soundPlayAt(SOUND_MISSILE_FLIES, 4, pitch * 0.25, volume, missile->actor.matrix[3], 1);
     }
-    if (missile->kind == MISSILE_PLAYER || missile->kind == MISSILE_PLAYER_LONG) {
-        if (D_800D5AB0 != 0) {
+    /* A missile of the ship explodes at a wall and at whatever it touches except a ship.
+     * After a quarter of a second it also explodes near a fighter or a probe. */
+    if (missile->kind == MISSILE_OUTRIDER || missile->kind == MISSILE_OUTRIDER_LONG) {
+        if (IS_FREE_FLIGHT) {
             SUBTRACT3(step, end, start);
-            D_800D1180 = 1;
-            distance = func_80065CF4(end, start, D_800D5AB0, &actor, &hitArea, traceRadius, 0, hit, normal);
-            D_800D1180 = 0;
+            gRaysHitBacks = 1;
+            distance = lineTracePoint(end, start, gAreas, &actor, &hitArea, traceRadius, 0, hit, normal);
+            gRaysHitBacks = 0;
             if (distance > 0.0) {
                 if (DOT3(normal, step) > 0.0) {
                     vec3Scale(normal, -1.0f, normal);
                 }
-                func_8007F630(missile, normal);
+                missileExplodeOnSurface(missile, normal);
             }
         }
-        if (func_80026F54(&missile->actor, normal, &near, 0) > 0.0f && near->kind != 'Stft') {
-            func_8007F3D8(missile, 1);
-            message.proximity.kind = 'prox';
-            message.proximity.distance = 0.0f;
-            message.proximity.sender = 'Misl';
-            func_80026744(near, &message);
+        if (actorOverlap(&missile->actor, normal, &near, 0) > 0.0f && near->kind != KIND_SHIP) {
+            missileExplode(missile, 1);
+            message.blast.kind = MESSAGE_BLAST;
+            message.blast.distanceSquared = 0.0f;
+            message.blast.senderKind = KIND_MISSILE;
+            actorSend(near, &message);
         }
-        if (missile->kind == MISSILE_PLAYER) {
+        if (missile->kind == MISSILE_OUTRIDER) {
             limit = 5.0f;
-        } else if (missile->kind == MISSILE_PLAYER_LONG) {
+        } else if (missile->kind == MISSILE_OUTRIDER_LONG) {
             limit = 10.0f;
         }
         if (limit - missile->time > 0.25) {
-            if (func_800272C8(&missile->actor, 50.0f, 'TieF')) {
-                func_800272C8(&missile->actor, 75.0f, 'TieF');
-                func_8007F3D8(missile, 1);
-            } else if (func_800272C8(&missile->actor, 50.0f, 'PRBT')) {
-                func_800272C8(&missile->actor, 75.0f, 'PRBT');
-                func_8007F3D8(missile, 1);
+            if (actorSendBlast(&missile->actor, 50.0f, KIND_TIE_FIGHTER)) {
+                actorSendBlast(&missile->actor, 75.0f, KIND_TIE_FIGHTER);
+                missileExplode(missile, 1);
+            } else if (actorSendBlast(&missile->actor, 50.0f, KIND_PROBE)) {
+                actorSendBlast(&missile->actor, 75.0f, KIND_PROBE);
+                missileExplode(missile, 1);
             }
         }
-    } else if (missile->kind == MISSILE_AT_STFT) {
-        if (func_800272C8(&missile->actor, 50.0f, 'Stft')) {
-            func_8007F3D8(missile, 1);
+    } else if (missile->kind == MISSILE_AT_SHIP) {
+        if (actorSendBlast(&missile->actor, 50.0f, KIND_SHIP)) {
+            missileExplode(missile, 1);
         }
-    } else if (missile->kind == MISSILE_AT_OUTR) {
-        if (func_800272C8(&missile->actor, 20.0f, 'OutR')) {
-            func_8007F3D8(missile, 1);
+    } else if (missile->kind == MISSILE_AT_OUTRIDER) {
+        if (actorSendBlast(&missile->actor, 20.0f, KIND_OUTRIDER)) {
+            missileExplode(missile, 1);
         } else {
-            ceiling = func_800201F4(end[0], end[1], 0, 0, 1);
-            ground = func_800201F4(end[0], end[1], 0, 0, -1);
-            if (ground == -10000.0f) {
+            ceiling = terrainGetTopHeight(end[0], end[1], 0, 0, TERRAIN_CEILING);
+            ground = terrainGetTopHeight(end[0], end[1], 0, 0, TERRAIN_GROUND);
+            if (ground == NO_GROUND) {
                 ground = 0.0f;
             }
-            if (ceiling == -10000.0f) {
+            if (ceiling == NO_GROUND) {
                 ceiling = 10000.0f;
             }
-            if (ceiling - missile->actor.matrix[3][2] < patrolClearance
-                || missile->actor.matrix[3][2] - ground < patrolClearance) {
-                func_8007F3D8(missile, 1);
+            if (ceiling - missile->actor.matrix[3][2] < terrainClearance
+                || missile->actor.matrix[3][2] - ground < terrainClearance) {
+                missileExplode(missile, 1);
             }
         }
-    } else if (missile->kind == MISSILE_AIMED || missile->kind == MISSILE_AT_HUMAN) {
+    } else if (missile->kind == MISSILE_SEEKER || missile->kind == MISSILE_AT_DASH) {
+        /* A missile of Dash or of a boss can hit shields, walls and whoever is in the way.
+         * It explodes where there is no area below it. */
         COPY3(point, missile->actor.matrix[3]);
-        area = func_8000C570(missile->area, point, base, 0, 0);
+        area = areaPutOnFloor(missile->area, point, base, 0, 0);
         if (area != 0) {
             missile->area = area;
         } else {
-            func_8007F3D8(missile, 1);
+            missileExplode(missile, 1);
         }
-        distance = func_80065ECC(end, start, missile->area, &actor, &hitArea, traceRadius) > 0.0f;
+        distance = lineTraceShields(end, start, missile->area, &actor, &hitArea, traceRadius) > 0.0f;
         if (distance <= 0.0) {
-            distance = func_80065CF4(end, start, missile->area, &actor, &hitArea, traceRadius, 1, hit, normal) > 0.0f;
+            distance = lineTracePoint(end, start, missile->area, &actor, &hitArea, traceRadius, 1, hit, normal)
+                       > 0.0f;
         } else {
             COPY3(hit, missile->actor.matrix[3]);
             normal[0] = -missile->actor.matrix[1][0];
             normal[1] = -missile->actor.matrix[1][1];
             normal[2] = -missile->actor.matrix[1][2];
         }
+        /* How much a hit hurts depends on who fired: Dash 80, Boba Fett 10 to 30, the gladiator 5 to 20.
+         * The blast, which is not seen itself, also hurts what is near. */
         if (distance > 0.0) {
             hit[0] = hit[0] + normal[0] * hitOffset;
             hit[1] = hit[1] + normal[1] * hitOffset;
@@ -569,28 +557,28 @@ void func_8007F954(Missile *missile)
                 if (actor != 0) {
                     DirectedShot *shot = &message.shot;
 
-                    shot->hit.kind = 'shot';
+                    shot->hit.kind = MESSAGE_SHOT;
                     shot->hit.sender = missile->owner;
-                    shot->hit.flags = 0x20;
+                    shot->hit.flags = SHOT_HITS_PART;
                     shot->hit.position = missile->actor.matrix[3];
                     shot->hit.normal = 0;
-                    if (missile->owner->kind == 'Boss') {
+                    if (missile->owner->kind == KIND_BOSS) {
                         Boss *boss = (Boss *)missile->owner;
 
                         switch (boss->name) {
-                        case 'boba':
-                            if (DIFFICULTY == 1) {
+                        case BOSS_BOBA_FETT:
+                            if (DIFFICULTY == EASY) {
                                 shot->hit.strength = 10.0f;
                             } else {
-                                strength = DIFFICULTY == 3 ? 30.0f : 20.0f;
+                                strength = DIFFICULTY == HARD ? 30.0f : 20.0f;
                                 shot->hit.strength = strength;
                             }
                             break;
-                        case 'glad':
-                            if (DIFFICULTY == 1) {
+                        case BOSS_GLADIATOR:
+                            if (DIFFICULTY == EASY) {
                                 shot->hit.strength = 5.0f;
                             } else {
-                                strength = DIFFICULTY == 3 ? 20.0f : 10.0f;
+                                strength = DIFFICULTY == HARD ? 20.0f : 10.0f;
                                 shot->hit.strength = strength;
                             }
                             break;
@@ -603,26 +591,27 @@ void func_8007F954(Missile *missile)
                     }
                     shot->hit.part = 0;
                     shot->direction = missile->actor.matrix[1];
-                    func_80026744(actor, shot);
-                    if (actor->kind == 'Boxx' || actor->kind == 'Blok') {
-                        func_8007F630(missile, normal);
+                    actorSend(actor, shot);
+                    if (actor->kind == KIND_BOX || actor->kind == KIND_BLOCK) {
+                        missileExplodeOnSurface(missile, normal);
                     } else {
-                        func_8007F3D8(missile, 1);
+                        missileExplode(missile, 1);
                     }
                 } else {
-                    func_8007F630(missile, normal);
+                    missileExplodeOnSurface(missile, normal);
                 }
                 step[0] = 0.0f;
                 step[1] = 0.0f;
                 step[2] = 0.0f;
-                func_80064ED4(7, hit, 0, step, 0x60, missile->area, missile);
+                particleAddType(PARTICLE_TYPE_BLAST, hit, 0, step, SHOT_BY_PLAYER | SHOT_HITS_PART, missile->area,
+                                missile);
             }
         }
     }
 }
 
 /* The missile, or its explosion that grows. The camera of the player's missile does not show it. */
-void func_80080784(Missile *missile)
+void missileDraw(Missile *missile)
 {
     Mat4 matrix;
     float size;
@@ -637,29 +626,30 @@ void func_80080784(Missile *missile)
             COPY_MATRIX(matrix, missile->actor.matrix);
             if (missile->state == MISSILE_EXPLODES) {
                 size = (1.0 - missile->blast / 0.1) * 30.0 + 20.0;
-                func_80010FB4(matrix, size, 0.1f, size, matrix);
+                mat4ScaleFirst(matrix, size, 0.1f, size, matrix);
             }
-            func_80011378(missile->node, matrix);
-            if (missile->actor.id == 0 && D_800D1388 == 0) {
+            nodeSetMatrix(missile->node, matrix);
+            if (missile->actor.id == 0 && gCameraIndex == CAMERA_MISSILE) {
                 HIDE_NODE(missile->node);
             }
         }
     }
 }
 
-void func_8008092C(Missile *missile, MissileMessage *message, MissileMessage *sameMessage)
+/* Moves with the level, and explodes when it is shot or another blast reaches it. */
+void missileReceive(Missile *missile, BlastMessage *message, MoveMessage *sameMessage)
 {
     switch (message->kind) {
-    case 'SKIP':
-        *(float *)&missile->actor.unk8[0] += sameMessage->distance;
-        missile->actor.matrix[3][0] += sameMessage->distance;
+    case MESSAGE_SHIFT:
+        missile->actor.pose.position[0] += sameMessage->step[0];
+        missile->actor.matrix[3][0] += sameMessage->step[0];
         break;
-    case 'shot':
-        func_8007F3D8(missile, 1);
+    case MESSAGE_SHOT:
+        missileExplode(missile, 1);
         break;
-    case 'prox':
-        if (message->sender != 'Misl') {
-            func_8007F3D8(missile, 1);
+    case MESSAGE_BLAST:
+        if (message->senderKind != KIND_MISSILE) {
+            missileExplode(missile, 1);
         }
         break;
     }

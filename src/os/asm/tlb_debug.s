@@ -9,9 +9,9 @@
  * Both halves are global. Only the even page is valid. */
 .text
 .set noreorder
-.globl func_800C9980
-.ent func_800C9980
-func_800C9980:
+.globl tlbMapDebugPage
+.ent tlbMapDebugPage
+tlbMapDebugPage:
     mfc0    t0, C0_ENTRYHI
     addiu   t1, zero, 31
     mtc0    t1, C0_INDEX
@@ -34,4 +34,4 @@ func_800C9980:
     mtc0    t0, C0_ENTRYHI
     jr      ra
      nop
-.end func_800C9980
+.end tlbMapDebugPage

@@ -1,9 +1,12 @@
 #include "area.h"
 #include "frame_time.h"
 
-/* The platforms in the list 'Plat', that go round one course without end. guess: all names here. */
+/*
+ * The actors of the kind 'Plat', platforms that go round one fixed course without end. No level has a real one,
+ * only an empty record: the platforms of the game are movers, see mover.h.
+ */
 
-/* Platform.step */
+/* Platform.step, the parts of the course */
 #define STEP_OUT 0
 #define STEP_UP 1
 #define STEP_ACROSS 2
@@ -18,17 +21,18 @@ typedef struct Platform {
     Vec3 position;              /* 0x68 */
     int unk74;
     Vec3 velocity;              /* 0x78 */
-    unsigned short step;        /* 0x84 */
+    unsigned short step;        /* 0x84, STEP_* */
 } Platform;
 
 /* guess: no arguments. Even an unused Actor * changes the return delay slot. */
-void func_800820A0(void)
+void platformUpdate(void)
 {
 }
 
-void func_800820A8(Platform *platform)
+/* Moves a platform on. At the end of each part it gets the velocity of the next one. */
+void platformUpdateLate(Platform *platform)
 {
-    vec3AddScaled(platform->position, platform->position, D_80190068, platform->velocity);
+    vec3AddScaled(platform->position, platform->position, gFrameSeconds, platform->velocity);
     switch (platform->step) {
     case STEP_OUT:
         if (platform->position[1] < -10.0f) {
@@ -79,18 +83,18 @@ void func_800820A8(Platform *platform)
     platform->matrix[3][2] = platform->position[2];
 }
 
-void func_800822D0(Platform *platform)
+void platformDraw(Platform *platform)
 {
     Node *node;
 
     if (platform->area != 0) {
-        node = func_80019038(platform->area, ITEM_PLATFORM);
+        node = areaGetItem(platform->area, ITEM_PLATFORM);
         if (node != 0) {
-            func_80011378(node, platform->matrix);
+            nodeSetMatrix(node, platform->matrix);
         }
     }
 }
 
-void func_80082318(Platform *platform, void *message, void *sameMessage)
+void platformReceive(Platform *platform, void *message, void *sameMessage)
 {
 }

@@ -1,10 +1,12 @@
-/* guess: the file name. PAL has this function far from func_800BE9B0. */
+/* guess: the file name. PAL has this function far from audioSetFrequency. */
+#include "device.h"
 
-int func_800C54E0(void)
+/* Returns 1 if the audio DMA queue is full, otherwise 0. */
+int audioQueueIsFull(void)
 {
-    register unsigned int stat = *(volatile unsigned int *)0xA450000C;
+    register unsigned int status = AUDIO_STATUS_REG;
 
-    if (stat & 0x80000000) {
+    if (status & AUDIO_STATUS_FULL) {
         return 1;
     } else {
         return 0;

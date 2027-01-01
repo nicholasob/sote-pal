@@ -1,7 +1,8 @@
 #include "pak.h"
 
 /* guess: the file name. PAL has padding on both sides of this function. */
-int func_800C2770(PakState *pfs, int fileNo, PakFileState *state)
+/* Reads a Controller Pak file's directory entry and page chain to fill state. */
+int pakGetFileState(PakState *pfs, int fileNo, PakFileState *state)
 {
     int result;
     int pages;
@@ -18,25 +19,25 @@ int func_800C2770(PakState *pfs, int fileNo, PakFileState *state)
     if (!(pfs->status & PAK_INITIALIZED)) {
         return ERROR_INVALID;
     }
-    if (func_800C3DCC(pfs) == ERROR_NEW_PACK) {
+    if (pakCheckId(pfs) == ERROR_NEW_PACK) {
         return ERROR_NEW_PACK;
     }
     if (pfs->activeBank != 0) {
         pfs->activeBank = 0;
-        result = func_800C4180(pfs);
+        result = pakSelectBank(pfs);
         if (result != 0) {
             return result;
         }
     }
 
-    result = func_800C41F0(pfs->queue, pfs->channel, pfs->dirTable + fileNo, (unsigned char *)&dir);
+    result = pakReadBlock(pfs->queue, pfs->channel, pfs->dirTable + fileNo, (unsigned char *)&dir);
     if (result != 0) {
         return result;
     }
     if (dir.companyCode == 0 || dir.gameCode == 0) {
         return ERROR_INVALID;
     }
-    if (dir.start.value < pfs->inodeStart) {
+    if (dir.start.value < pfs->firstDataPage) {
         return ERROR_INCONSISTENT;
     }
 
@@ -44,13 +45,13 @@ int func_800C2770(PakState *pfs, int fileNo, PakFileState *state)
     bank = dir.start.at.bank;
     page = dir.start.at.page;
     while (bank < pfs->banks) {
-        result = func_800C3EE4(pfs, &inode, FLAG_READ, bank);
+        result = pakAccessInode(pfs, &inode, FLAG_READ, bank);
         if (result != 0) {
             return result;
         }
         link = inode.pages[page];
         pages++;
-        while (link.value >= pfs->inodeStart) {
+        while (link.value >= pfs->firstDataPage) {
             link = inode.pages[link.at.page];
             pages++;
             if (link.at.bank != bank) {

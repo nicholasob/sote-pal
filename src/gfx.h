@@ -1,4 +1,4 @@
-/* Display commands. guess: all names, the commands are those of the N64 graphics library. */
+/* Display list commands used by the renderer. */
 #ifndef GFX_H
 #define GFX_H
 
@@ -12,7 +12,7 @@ typedef struct Gfx {
  */
 #define FIELD(value, shift, width) (((unsigned int)(value)&(1<<width)-1)<<shift)
 
-/* Every macro below takes the pointer to the next free command and moves it on. */
+/* Every command macro below takes the pointer to the next free command and moves it on. */
 #define COMMAND(list, first, second) \
  { \
  Gfx *command = (list)++; \
@@ -57,7 +57,7 @@ typedef struct Gfx {
 #define G_TX_CLAMP 2
 #define TLUT_MEMORY 0x100       /* the upper half of the texture memory holds palettes */
 
-/* Inputs of the color combiner. ZERO is what is left of a field of ones. */
+/* Inputs of the color combiner. ZERO is a field of ones, whatever its width. */
 #define COMBINED 0
 #define TEXEL0 1
 #define TEXEL1 2
@@ -75,8 +75,8 @@ typedef struct Gfx {
 #define CVG_X_ALPHA 0x1000
 #define ALPHA_CVG_SEL 0x2000
 #define FORCE_BL 0x4000
-#define BLEND_WITH_MEMORY (1 << 22)
-#define BLEND_WITH_MEMORY_FIRST (1 << 20)   /* guess: the field of the other cycle */
+#define BLEND_WITH_MEMORY (1 << 22)         /* with the pixel that is there already */
+#define BLEND_WITH_MEMORY_SECOND (1 << 20)  /* the same in the second cycle */
 #define BLEND_NOTHING (3 << 26 | 3 << 24 | 2 << 18 | 2 << 16)
 
 /* Settings of the other mode, upper word: place, width and values */

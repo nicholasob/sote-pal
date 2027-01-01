@@ -1,28 +1,33 @@
-/* guess: the file name, local names and the byte flag's type. */
-unsigned char D_800E90E0 = 0;
+#include "device.h"
+#include "memory.h"
 
-extern int func_800C54E0(void);
-extern unsigned int func_800BEBC0(void *addr);
+/* Hardware quirk: ending a transfer on an odd 8 KB boundary requires shifting the next buffer back 8 KB. */
+#define AUDIO_PAGE_BOUNDARY 0x2000
+#define AUDIO_PAGE_MASK 0x3FFF
 
-int func_800BEB10(void *bufPtr, unsigned int size)
+/* guess: the file name and the type of the flag. */
+unsigned char gAudioShiftNextBuffer = 0;
+
+/* Submits an audio buffer to DMA, compensating for the 8 KB boundary hardware quirk. */
+int audioSubmitBuffer(void *buffer, unsigned int size)
 {
-    unsigned char *bptr = bufPtr;
+    unsigned char *dmaAddr = buffer;
 
-    if (D_800E90E0) {
-        bptr -= 0x2000;
+    if (gAudioShiftNextBuffer) {
+        dmaAddr -= AUDIO_PAGE_BOUNDARY;
     }
 
-    if ((((unsigned int)bufPtr + size) & 0x3FFF) == 0x2000) {
-        D_800E90E0 = 1;
+    if ((((unsigned int)buffer + size) & AUDIO_PAGE_MASK) == AUDIO_PAGE_BOUNDARY) {
+        gAudioShiftNextBuffer = 1;
     } else {
-        D_800E90E0 = 0;
+        gAudioShiftNextBuffer = 0;
     }
 
-    if (func_800C54E0()) {
+    if (audioQueueIsFull()) {
         return -1;
     }
 
-    *(volatile unsigned int *)0xA4500000 = func_800BEBC0(bptr);
-    *(volatile unsigned int *)0xA4500004 = size;
+    AUDIO_DRAM_ADDR_REG = addressToPhysical(dmaAddr);
+    AUDIO_LENGTH_REG = size;
     return 0;
 }

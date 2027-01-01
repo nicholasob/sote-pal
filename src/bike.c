@@ -1,110 +1,64 @@
-#include "bike.h"
-#include "input.h"
-#include "node_state.h"
-#include "player_hud_work.h"
-#include "control_layout.h"
-#include "particle_spawn.h"
-#include "object.h"
-#include "camera.h"
-#include "savegame.h"
-#include "menu.h"
-#include "render.h"
-#include "view_setup.h"
-#include "stream.h"
-#include "path.h"
-#include "racer_move.h"
-#include "racer_state.h"
-#include "vector.h"
-#include "matrix.h"
-#include "transform.h"
+#include "actor_kinds.h"
 #include "angles.h"
+#include "bike.h"
+#include "camera.h"
+#include "control_layout.h"
+#include "display_work.h"
+#include "dolly.h"
 #include "frame_time.h"
-#include "sound_driver.h"
+#include "human_display.h"
+#include "level.h"
+#include "menu.h"
+#include "message_kinds.h"
+#include "numbers.h"
+#include "options.h"
+#include "overlay.h"
+#include "particle_spawn.h"
+#include "path.h"
+#include "render.h"
 #include "terrain.h"
+#include "texts.h"
 #include "trace.h"
+#include "transform.h"
+#include "view_setup.h"
 #include "libc/print.h"
 
 /*
  * Swoop-bike HUD, camera, player update, drawing and message handler.
- * guess: names and grouping. The strings of func_8002966C at 800EB160
- * precede the constant used by func_80029200 at 800EB178. A separate
- * racer object can start at 80030FF0. See docs/facts.md.
+ * guess: names and grouping. The strings of bikeUpdateDisplay at 800EB160
+ * precede the constant used by bikeUpdateCheckpoint at 800EB178. A separate
+ * object file can start at 80030FF0. See docs/facts.md.
  */
 
-/* guess: numbers of the texts and sprites, see overlay.c */
-#define ENTRY_LIVES_ICON 9
-#define ENTRY_LIVES 24
-#define ENTRY_TEXT 35
+/* The entries of the display that only the bike uses. The others are listed in human_display.h. */
+#define ENTRY_BLASTER 0             /* the picture of a weapon on foot, hidden like ENTRY_HEALTH */
 #define ENTRY_WRONG_WAY 36
 #define ENTRY_TRACK 38
-#define ENTRY_FIRST_RACER 49    /* one less for each racer */
-#define ENTRY_COUNT 60
+#define ENTRY_FIRST_BIKE 49         /* one less for each bike: 49 player, 48..39 gang 1..10 */
 
 #define FAR_PLACE_END -100.0f   /* height that ends the list of places */
 
-/* guess: indices for func_800093DC that set the color and the strength of the screen fade, see actor_list.c */
-#define FADE_COLOR -101
-#define FADE_STRENGTH -102
-
-#define CAMERA_BEHIND 7
-#define CAMERA_FRONT 4
-
-#define SET3(out, x, y, z) (out)[0] = (x); (out)[1] = (y); (out)[2] = (z)
-#define ABS(x) ((x) < 0.0f ? -(x) : (x))
-
-#define CLAMP_BYTE(value) \
-    if ((value) < 0) { \
-        (value) = 0; \
-    } \
-    if ((value) > 255) { \
-        (value) = 255; \
-    }
-
-/* guess: 'Glu?' asks the riders whether someone may arrive */
+/* MESSAGE_ASK_GLUED ('Glu?') asks whether any BIKE_GLUED gang bike is still alive. */
 typedef struct AskMessage {
     int kind;                   /* 0x00 */
     int answer;                 /* 0x04 */
     int unk8[2];
 } AskMessage;
 
-typedef struct PlaceMessage {
-    int kind;                   /* 0x00 */
-    Vec3 position;              /* 0x04 */
-} PlaceMessage;
-
-typedef struct RiderControl {
-    float sway;                 /* 0xF4 */
-    Node *node;
-    char unkFC[0xC];
-    float unk108;
-    int unk10C;
-    Racer *leader;              /* 0x110, the bike that sends 'Glue' when it crashes */
-    float step;                 /* 0x114 */
-    float wobble;               /* 0x118 */
-} RiderControl;
-
-/* guess: the actor sent with 'HDfo' is a collectible. */
-typedef struct Pickup {
-    char unk0[0x6A];
-    short state;
-    char unk6C[0x88 - 0x6C];
-    int type;
-} Pickup;
-
 typedef struct RiderMessage {
     int kind;
     union {
         int value;
-        Pickup *pickup;
-        Racer *sender;
+        Prop *pickup;
+        Bike *sender;
     } data;
     char unk8[0x20];            /* guess: common message slot at 0x138 in a 0x160-byte frame */
 } RiderMessage;
 
-/* Position on the track for each area (0..96 -> 0..100% in func_80029630).
+/* Position on the track for each area (0..96 -> 0..100% in bikeGetProgress).
  * guess: 97 entries; the 3 zero bytes at 0x800DE0A1..0x800DE0A3 are IDO
  * 4-byte alignment padding before blink (or trailing zero entries). */
-unsigned char D_800DE040[] = {
+unsigned char gBikeTrackPlaces[] = {
     0, 1, 2, 3, 4, 8, 9, 5, 6, 7, 10, 11, 12, 19, 17, 15,
     14, 13, 20, 18, 16, 21, 22, 23, 24, 26, 26, 28, 28, 29, 32, 33,
     30, 31, 34, 39, 38, 37, 36, 35, 41, 40, 44, 42, 43, 45, 48, 49,
@@ -114,119 +68,96 @@ unsigned char D_800DE040[] = {
     96,
 };
 
-int D_8018D180;
-Pose D_8018D188;
+int gBikeClipStarted;           /* nonzero once clip actor 0 ('sdck') has been started at area 0x1A */
+Pose gBikeRespawnPose;          /* where the player last changed place on the map, restored on respawn */
 /* guess: 32 bytes between the pose at 8018D188 and the upward vector
  * at 8018D1C0. Float and double arrays also fit. */
 unsigned char D_8018D1A0[0x20];
-Vec3 D_8018D1C0;
-Vec3 D_8018D1D0;
-/* guess: 16 bytes between the aligned lateral vector and D_8018D1F0.
+Vec3 gBikeUpAxis;
+Vec3 gBikeSideAxis;             /* unit vector perpendicular to the bike heading and world up */
+/* guess: 16 bytes between the aligned lateral vector and gBikeOldFront.
  * A third vector and its alignment would occupy the same interval. */
 unsigned char D_8018D1E0[0x10];
 /* IDO aligns each of these scratch vectors to eight bytes. */
-Vec3 D_8018D1F0;
-Vec3 D_8018D200;
-Vec3 D_8018D210;
-Vec3 D_8018D220;
-Vec3 D_8018D230;
-Vec3 D_8018D240;
-Vec3 D_8018D250;
-Vec3 D_8018D260;
-Vec3 D_8018D270;
-Vec3 D_8018D280;                /* guess: a vector for many purposes */
-Vec3 D_8018D290;
-Vec3 D_8018D2A0;
-Vec3 D_8018D2B0;
+Vec3 gBikeOldFront;
+Vec3 gBikeOldRear;
+Vec3 gBikeNewFront;
+Vec3 gBikeNewRear;
+Vec3 gBikeClampedFront;         /* front point after clamping sideways displacement from the previous frame */
+Vec3 gBikeClampedRear;          /* rear point after clamping sideways displacement from the previous frame */
+Vec3 gBikeClampedPosition;      /* midpoint of the clamped front and rear points, used on a wall crash */
+Vec3 gBikeClampedAngles;        /* angles derived from the clamped front and rear points, used on a wall crash */
+Vec3 gBikePointShift;           /* displacement of the front or rear bike point from the previous frame */
+Vec3 gBikeScratch;              /* guess: a vector for many purposes */
+Vec3 gBikeNewPosition;
+Vec3 gBikeOldPosition;
+Vec3 gBikeNewHeading;
 
-extern char D_800D47A4[];       /* "~o~cwrong way" */
-extern char D_800D47B4[];       /* "~o~rChallenge Point" */
-extern char D_800D47D8[];       /* "~o~rExtra Life" */
-extern char D_800D5520[];       /* "Hurry! The swoop gang is almost upon Luke!" */
-extern char D_800D55F4[];       /* "I'm not getting a signal from Luke, Sir..." */
-extern char D_800D57B0[];       /* "Stop the swoop gang before they reach Luke!" */
-extern char D_800D57E0[];       /* "That does it for the swoop gang." */
-extern int D_800D1180;          /* guess: tests also hit the back of a triangle */
-extern int D_800D5B30;          /* guess: dark colors, always 1 at the start */
-extern int D_800D5B34;          /* guess: hides the display */
-extern double D_800E2230;       /* time since the start of the race */
-extern float D_800E2248;        /* part of a second */
-extern short D_800E2F84;        /* frames until the camera button counts again */
-extern struct {
-    char unk0[0x2CC];
-    Racer *subject;             /* 0x2CC */
-} *D_801144C0;
-extern short D_8018F370;
-extern short D_8018F372;
-extern short D_8018FB32;        /* number of the camera chosen */
+extern char gTextWrongWay[];        /* "~o~cwrong way" */
+extern char gTextGangNearLuke[];    /* "Hurry! The swoop gang is almost upon Luke!" */
+extern char gTextLukeLost[];        /* "I'm not getting a signal from Luke, Sir..." */
+extern char gTextStopGang[];        /* "Stop the swoop gang before they reach Luke!" */
+extern char gTextGangBeaten[];      /* "That does it for the swoop gang." */
 
-float sqrtf(float x);
-void func_800077BC(int x, int y);
-void func_800077D0(void);
-void func_80007870(int text, int box, float seconds, int sound, const char *string);
-void func_80007A6C(int text, int box);
-void func_800093DC(short index, short x, short y);
-void func_8000948C(short index, unsigned char red, unsigned char green, unsigned char blue, unsigned char alpha);
-void func_80009528(short index, const char *text);
-void func_800276B0(int level);
-void func_80027D64(void);
-void func_8005BA00(Racer *racer, Area *area);
-
-/* Remembers a place near the player to start again. */
-void func_80029200(Racer *racer)
+/*
+ * Remembers the checkpoint within 50 units of the player. Only the teleport cheat uses it, see
+ * bikeTeleportToNextCheckpoint. After a crash the player goes on at gBikeRespawnPose.
+ */
+void bikeUpdateCheckpoint(Bike *bike)
 {
     int i;
     Vec3 position;
 
-    if (racer->state != RACER_GONE) {
-        position[0] = racer->matrix[3][0];
-        position[1] = racer->matrix[3][1];
-        position[2] = racer->matrix[3][2];
-        for (i = 0; D_800DDF10[i].position[2] > FAR_PLACE_END; i++) {
-            if (vec2DistanceSquared(position, D_800DDF10[i].position) < 2500.0) {
-                D_800DE000 = i;
+    if (bike->state != BIKE_GONE) {
+        position[0] = bike->matrix[3][0];
+        position[1] = bike->matrix[3][1];
+        position[2] = bike->matrix[3][2];
+        for (i = 0; gBikeCheckpoints[i].position[2] > FAR_PLACE_END; i++) {
+            if (vec2DistanceSquared(position, gBikeCheckpoints[i].position) < 2500.0) {
+                gBikeCheckpoint = i;
                 break;
             }
         }
     }
 }
 
-void func_800292D8(Racer *racer, int state)
+/* Sets a bike state, starting crash effects or deducting a player life. */
+void bikeSetState(Bike *bike, int state)
 {
     int i;
     Vec3 position;
 
-    racer->state = state;
+    bike->state = state;
     switch (state) {
-    case RACER_CRASHES:
-        racer->time = 0.5f;
-        if (racer->flags & RACER_PLAYER) {
-            func_8000987C(7, 0.2f);
+    case BIKE_CRASHES:
+        bike->time = 0.5f;
+        if (bike->flags & BIKE_PLAYER) {
+            cameraMoveTo(CAMERA_BEHIND, 0.2f);
         }
-        func_800072C0(0x48, 6, RANDOM_RANGE(0.7, 1.0) * 0.25, 32000, 0);
-        racer->duration = 2.5f;
+        soundPlay(SOUND_EXPLOSION, 6, RANDOM_RANGE(0.7, 1.0) * 0.25, 32000, 0);
+        bike->duration = 2.5f;
         for (i = 0; i < 3; i++) {
-            position[0] = racer->pose.position[0];
-            position[1] = racer->pose.position[1];
-            position[2] = racer->pose.position[2];
+            position[0] = bike->pose.position[0];
+            position[1] = bike->pose.position[1];
+            position[2] = bike->pose.position[2];
             position[0] += (RANDOM() - 0.5) * 0.5;
             position[1] += (RANDOM() - 0.5) * 0.5;
             position[2] += (RANDOM() - 0.5) * 0.5;
-            func_80064A0C(position, 0, 0, RANDOM() * 1 + 3.0);
+            particleAdd(position, 0, PARTICLE_KIND_PUFF, RANDOM() * 1 + 3.0);
         }
         break;
-    case RACER_UNK5:
-        racer->duration = 0.0f;
+    case BIKE_UNK5:
+        bike->duration = 0.0f;
         break;
-    case RACER_GONE:
-        racer->time = 0.0f;
-        if (racer->flags & RACER_PLAYER) {
-            if (--D_800E2330 < 0) {
-                END_LEVEL(GAME_OVER)
+    case BIKE_GONE:
+        bike->time = 0.0f;
+        if (bike->flags & BIKE_PLAYER) {
+            if (--gLives < 0) {
+                END_LEVEL(GAME_LOST)
             }
         }
         break;
-    case 0:
+    case BIKE_RIDES:
     case 1:
     case 2:
     case 3:
@@ -234,32 +165,32 @@ void func_800292D8(Racer *racer, int state)
     }
 }
 
-/* Puts the racer to the next place of the list. */
-void func_80029570(Racer *racer)
+/* The teleport cheat: puts the bike at the next checkpoint of the list, after the last one at the first. */
+void bikeTeleportToNextCheckpoint(Bike *bike)
 {
-    D_800DE000++;
-    if (D_800DDF10[D_800DE000].position[2] < FAR_PLACE_END) {
-        D_800DE000 = 0;
+    gBikeCheckpoint++;
+    if (gBikeCheckpoints[gBikeCheckpoint].position[2] < FAR_PLACE_END) {
+        gBikeCheckpoint = 0;
     }
-    racer->pose = D_800DDF10[D_800DE000];
-    func_80010B54(racer->matrix, &racer->pose);
+    bike->pose = gBikeCheckpoints[gBikeCheckpoint];
+    mat4FromPose(bike->matrix, &bike->pose);
 }
 
-/* How far the racer is, up to 100. */
-float func_80029630(Racer *racer)
+/* How far the bike is, up to 100. */
+float bikeGetProgress(Bike *bike)
 {
     int place;
 
-    if (racer->area == 0) {
+    if (bike->area == 0) {
         place = 0;
     } else {
-        place = D_800DE040[racer->area->id];
+        place = gBikeTrackPlaces[bike->area->id];
     }
     return place / 0.96f;
 }
 
 /* Draws the lives and the map of the race, and finds out who has won. */
-void func_8002966C(Racer *player)
+void bikeUpdateDisplay(Bike *player)
 {
     static short blink = 0;     /* 0 and 1 in turn */
     static float lastProgress = -10.0f;   /* of the player */
@@ -279,7 +210,7 @@ void func_8002966C(Racer *player)
     const double trackLeft = 36.0;
     const double bankScale = 0.1;
 
-    /* A rider can arrive early only if the player is close enough. */
+    /* At 97%, the last unglued gang bike spins out if the player is at >= 95%; otherwise the gang wins. */
     const float closePercent = 90.0f;
     const float minPlayerPercent = 95.0f;
     const float arrivalPercent = 97.0f;
@@ -288,7 +219,7 @@ void func_8002966C(Racer *player)
 
     HudDrawState draw;
     short index;
-    Racer *racer;
+    Bike *bike;
 
     const int minMarkerY = 13;
     const int maxMarkerY = 21;
@@ -299,59 +230,62 @@ void func_8002966C(Racer *player)
     const float wrongWaySeconds = 2.0f;
 
     if (wrongWayTime >= 0.0) {
-        wrongWayTime -= D_80190068;
+        wrongWayTime -= gFrameSeconds;
     }
     blink = 1 - blink;
-    D_800E2248 += D_80190068 / 1;
-    if (D_800E2248 > 1.0f) {
-        D_800E2248 -= 1.0f;
+    gBlinkClock += gFrameSeconds / 1;
+    if (gBlinkClock > 1.0f) {
+        gBlinkClock -= 1.0f;
     }
-    if (D_800E224C > 0.0) {
-        D_800E224C -= D_80190068 / 10.0;
-        if (D_800E224C < 0.0) {
-            D_800E224C = 0.0f;
+
+    /* The lives show at the start and after a crash, and fade within ten seconds. */
+    if (gLivesAlpha > 0.0) {
+        gLivesAlpha -= gFrameSeconds / 10.0;
+        if (gLivesAlpha < 0.0) {
+            gLivesAlpha = 0.0f;
         }
-        hud.alpha = D_800E224C * 255.0;
+        hud.alpha = gLivesAlpha * 255.0;
         hud.x = 25;
         hud.y = 27;
-        func_800093DC(ENTRY_LIVES_ICON, hud.x, hud.y);
-        func_8000948C(ENTRY_LIVES_ICON, 255, 255, 255, hud.alpha);
+        overlaySetPosition(ENTRY_LIVES, hud.x, hud.y);
+        overlaySetColor(ENTRY_LIVES, 255, 255, 255, hud.alpha);
         hud.x += 39;            /* relative to the lives icon */
         hud.y += 2;
-        if (D_800E2330 <= 0) {
-            func_800BFFF0(text, "~f3~ox%d", 0);
+        if (gLives <= 0) {
+            formatText(text, "~f3~ox%d", 0);
         } else {
-            func_800BFFF0(text, "~f3~ox%d", D_800E2330);
+            formatText(text, "~f3~ox%d", gLives);
         }
-        func_80009528(ENTRY_LIVES, text);
-        func_800093DC(ENTRY_LIVES, hud.x, hud.y);
+        overlaySetText(ENTRY_LIVES_TEXT, text);
+        overlaySetPosition(ENTRY_LIVES_TEXT, hud.x, hud.y);
         readout.livesTextAlpha = hud.alpha / 2;
-        func_8000948C(ENTRY_LIVES, 255, 255, 255, readout.livesTextAlpha);
+        overlaySetColor(ENTRY_LIVES_TEXT, 255, 255, 255, readout.livesTextAlpha);
     } else {
-        func_800093DC(ENTRY_LIVES_ICON, -1000, -1000);
-        func_800093DC(ENTRY_LIVES, -1000, -1000);
+        overlaySetPosition(ENTRY_LIVES, OFF_SCREEN, OFF_SCREEN);
+        overlaySetPosition(ENTRY_LIVES_TEXT, OFF_SCREEN, OFF_SCREEN);
     }
-    func_80007A6C(32, 33);
-    func_800093DC(0, -1000, -1000);
-    func_800093DC(11, -1000, -1000);
-    func_800093DC(21, -1000, -1000);
-    func_800093DC(ENTRY_TRACK, 32, 16);
-    func_8000948C(ENTRY_TRACK, 0, 0, 255, 64);
+    overlayUpdate(ENTRY_STATIC_1, ENTRY_STATIC_2);
+    overlaySetPosition(ENTRY_BLASTER, OFF_SCREEN, OFF_SCREEN);
+    overlaySetPosition(ENTRY_HEALTH, OFF_SCREEN, OFF_SCREEN);
+    overlaySetPosition(ENTRY_HEALTH_TEXT, OFF_SCREEN, OFF_SCREEN);
+    overlaySetPosition(ENTRY_TRACK, 32, 16);
+    overlaySetColor(ENTRY_TRACK, 0, 0, 255, 64);
 
+    /* Place each bike on the progress bar. Gang markers rise and fall as the riders lean. */
     opponents = 0;
-    for (hud.i = 0; hud.i < D_80113EF8.count; hud.i++) {
+    for (hud.i = 0; hud.i < gBikeList.count; hud.i++) {
         /* guess: a step in bytes as in NEXT_ACTOR, preserving the operand order. */
-        racer = (Racer *)((char *)D_80113F20 + hud.i * sizeof(Racer));
-        draw.icon = ENTRY_FIRST_RACER - racer->id;
-        if (racer->state == RACER_GONE) {
-            func_800093DC(draw.icon, -1000, 0);
+        bike = (Bike *)((char *)gBikes + hud.i * sizeof(Bike));
+        draw.icon = ENTRY_FIRST_BIKE - bike->id;
+        if (bike->state == BIKE_GONE) {
+            overlaySetPosition(draw.icon, OFF_SCREEN, 0);
         } else {
-            meter.percent = func_80029630(racer);
+            meter.percent = bikeGetProgress(bike);
             hud.y = 17;
             hud.x = meter.percent * trackWidth / 100.0 + trackLeft;
             index = draw.icon;
             if (hud.i != 0) {
-                hud.y += racer->pose.angles[2] * bankScale;
+                hud.y += bike->pose.angles[2] * bankScale;
                 if (hud.y < minMarkerY) {
                     hud.y = minMarkerY;
                 }
@@ -359,15 +293,16 @@ void func_8002966C(Racer *player)
                     hud.y = maxMarkerY;
                 }
             }
-            func_800093DC(index, hud.x, hud.y);
+            overlaySetPosition(index, hud.x, hud.y);
             if (hud.i == 0) {
+                /* Save the respawn position when progress changes. Warn of wrong-way riding on Easy and Medium. */
                 if (meter.percent != lastProgress) {
-                    D_8018D188 = player->pose;
+                    gBikeRespawnPose = player->pose;
                 }
                 if (meter.percent < lastProgress && player->speed > minForwardSpeed) {
                     wrongWayTime = wrongWaySeconds;
                 }
-                if (D_800DDEA8 > 0.0 || player->state != RACER_RIDES) {
+                if (gBikeRespawnFade > 0.0 || player->state != BIKE_RIDES) {
                     wrongWayTime = 0.0f;
                 }
                 lastProgress = meter.percent;
@@ -381,108 +316,114 @@ void func_8002966C(Racer *player)
                             hud.x = maxWarningX;
                         }
                         hud.y += 10;
-                        func_800093DC(ENTRY_WRONG_WAY, hud.x, hud.y);
+                        overlaySetPosition(ENTRY_WRONG_WAY, hud.x, hud.y);
                         readout.warningAlpha = blink * 255;
-                        func_8000948C(ENTRY_WRONG_WAY, 20, 255, 20, readout.warningAlpha);
-                        func_80009528(ENTRY_WRONG_WAY, D_800D47A4);
+                        overlaySetColor(ENTRY_WRONG_WAY, 20, 255, 20, readout.warningAlpha);
+                        overlaySetText(ENTRY_WRONG_WAY, gTextWrongWay);
                     }
                 } else {
-                    func_800093DC(ENTRY_WRONG_WAY, -1000, -1000);
+                    overlaySetPosition(ENTRY_WRONG_WAY, OFF_SCREEN, OFF_SCREEN);
                 }
-            } else if (racer->flags & RACER_LEADS) {
+            } else if (bike->flags & BIKE_GLUED) {
+                /* The player loses if a bike still tied to the pack reaches the finish. */
                 if (meter.percent >= finishPercent) {
-                    if (D_800DDEB0 < HINT_LOST) {
-                        D_800DDEB0 = HINT_LOST;
+                    if (gBikeHintState < HINT_LOST) {
+                        gBikeHintState = HINT_LOST;
                     }
-                    D_800DDED4 = 1;
+                    gGangArrived = 1;
                 }
             } else if (meter.percent >= arrivalPercent) {
-                message.kind = 0x476C753F; /* 'Glu?' */
+                message.kind = MESSAGE_ASK_GLUED;
                 message.answer = 0;
-                func_800267BC(KIND_BIKE, &message);
+                actorSendAll(KIND_BIKE, &message);
                 if (message.answer == 0) {
                     if (lastProgress >= minPlayerPercent) {
-                        racer->flags |= RACER_ARRIVED;
-                        D_800DDF0C = 0.0f;
+                        bike->flags |= BIKE_SPINS_OUT;
+                        gGangSpinoutTime = 0.0f;
                     } else {
-                        if (D_800DDEB0 < HINT_LOST) {
-                            D_800DDEB0 = HINT_LOST;
+                        if (gBikeHintState < HINT_LOST) {
+                            gBikeHintState = HINT_LOST;
                         }
-                        D_800DDED4 = 1;
+                        gGangArrived = 1;
                     }
                 } else {
-                    if (D_800DDEB0 < HINT_LOST) {
-                        D_800DDEB0 = HINT_LOST;
+                    if (gBikeHintState < HINT_LOST) {
+                        gBikeHintState = HINT_LOST;
                     }
-                    D_800DDED4 = 1;
+                    gGangArrived = 1;
                 }
             }
-            if (racer->state == RACER_CRASHES) {
+
+            /* Green marks the player, red the gang. Crashes blink orange. Gang markers blink red near Luke. */
+            if (bike->state == BIKE_CRASHES) {
                 readout.warningAlpha = blink * 255;
-                func_8000948C(index, 255, 128, 20, readout.warningAlpha);
+                overlaySetColor(index, 255, 128, 20, readout.warningAlpha);
             } else if (hud.i == 0) {
-                func_8000948C(index, 20, 255, 20, 255);
+                overlaySetColor(index, 20, 255, 20, 255);
             } else {
                 opponents++;
                 if (meter.percent > closePercent) {
-                    if (D_800DDEB0 < HINT_CLOSE) {
-                        D_800DDEB0 = HINT_CLOSE;
+                    if (gBikeHintState < HINT_CLOSE) {
+                        gBikeHintState = HINT_CLOSE;
                     }
                     readout.warningAlpha = blink * 255;
-                    func_8000948C(index, 255, 20, 20, readout.warningAlpha);
+                    overlaySetColor(index, 255, 20, 20, readout.warningAlpha);
                 } else {
-                    func_8000948C(index, 255, 20, 20, 255);
+                    overlaySetColor(index, 255, 20, 20, 255);
                 }
             }
         }
     }
 
-    if (lastProgress > finishPercent && D_800DF6E8 < -2.0f) {
-        D_800DF6E8 = 5.0f;
+    /* The player is at the end of the track: the scene at the finish begins. */
+    if (lastProgress > finishPercent && gCutsceneTime < -2.0f) {
+        gCutsceneTime = 5.0f;
         player->pose.position[0] = player->matrix[3][0] = 1696.0f;
         player->pose.position[1] = player->matrix[3][1] = -259.0f;
-        func_80010F10(D_8018F438);
-        D_8018F438[3][0] = player->matrix[3][0];
-        D_8018F438[3][1] = player->matrix[3][1];
-        D_8018F438[3][0] += 1.5;
-        D_8018F438[3][1] -= 30.0;
-        D_8018F438[3][2] = 2.0f;
-        func_800096C0(9, VIEW_LOOK_3, D_8018F438, PLACE_MATRIX);
-        func_80009998(9);
+        mat4Identity(gFreeCameraMatrix);
+        gFreeCameraMatrix[3][0] = player->matrix[3][0];
+        gFreeCameraMatrix[3][1] = player->matrix[3][1];
+        gFreeCameraMatrix[3][0] += 1.5;
+        gFreeCameraMatrix[3][1] -= 30.0;
+        gFreeCameraMatrix[3][2] = 2.0f;
+        cameraSetSubject(CAMERA_FREE, VIEW_LOOK_3, gFreeCameraMatrix, PLACE_MATRIX);
+        cameraSwitch(CAMERA_FREE);
     }
-    if (opponents == 0 && D_800DDEB0 < HINT_LOST) {
-        D_800DDEB0 = HINT_WON;
+    /* Announce victory over the gang once all its bikes have crashed, unless they already reached Luke. */
+    if (opponents == 0 && gBikeHintState < HINT_LOST) {
+        gBikeHintState = HINT_WON;
     }
-    if (D_800E2264 > 0.0) {
-        func_800093DC(ENTRY_TEXT, 284, 172);
-        func_8000948C(ENTRY_TEXT, RANDOM() * 64.0f, RANDOM() * 55.0f + 200.0f, RANDOM() * 64.0f,
-                      D_800E2264 * 255.0f / textSeconds);
-        D_800E2264 -= D_80190068;
+    if (gMessageTime > 0.0) {
+        overlaySetPosition(ENTRY_WARNING, 284, 172);
+        overlaySetColor(ENTRY_WARNING, RANDOM() * 64.0f, RANDOM() * 55.0f + 200.0f, RANDOM() * 64.0f,
+                        gMessageTime * 255.0f / textSeconds);
+        gMessageTime -= gFrameSeconds;
     } else {
-        func_800093DC(ENTRY_TEXT, -1000, 0);
-        D_800E2264 = 0.0f;
+        overlaySetPosition(ENTRY_WARNING, OFF_SCREEN, 0);
+        gMessageTime = 0.0f;
     }
-    if (D_800D5B34 || D_800DE134 > 0.0) {
+    if (gHideDisplay || gDemoTime > 0.0) {
         for (hud.i = 0; hud.i < ENTRY_COUNT; hud.i++) {
-            func_800093DC(hud.i, -1000, 0);
+            overlaySetPosition(hud.i, OFF_SCREEN, 0);
         }
     }
 }
 
 /* Shows a colored text for a while. */
-void func_8002A324(const char *text)
+void bikeShowMessage(const char *text)
 {
-    D_800E2264 = 7.0f;
-    func_80009528(ENTRY_TEXT, text);
+    gMessageTime = 7.0f;
+    overlaySetText(ENTRY_WARNING, text);
 }
 
 /* Makes the light darker inside some areas, and sets the light and the fog. */
-void func_8002A358(Racer *racer)
+void bikeUpdateLighting(Bike *bike)
 {
     static float light = 1.0f;
-    /* guess: the view, background and fog names, shared by func_8002A358 and func_800A68F0. Both frames
-     * have four words, color, three words, fog, then five or six words. The instructions are the same without the names, and
-     * which name belongs to which word is not proven. func_8006DA24 passes red, green and blue the same way. */
+    /* guess: the view, background and fog names, shared by bikeUpdateLighting and railPlayerSetLighting. Both frames
+     * have four words, color, three words, fog, then five or six words. The instructions are the same without the
+     * names, and which name belongs to which word is not proven. humanUpdateLight passes red, green and blue the same
+     * way. */
     float fieldOfView;
     float aspect;
     float nearPlane;
@@ -503,15 +444,16 @@ void func_8002A358(Racer *racer)
     Vec3 direction;
     int i;
 
-    if (racer && racer->area) {
-        if (racer->area->id == 37 || racer->area->id == 14 || racer->area->id == 77 || racer->area->id == 89
-            || (racer->area->id == 0 && racer->matrix[3][1] > -400.0f)) {
+    /* In some places of the track it is darker. The light changes within a second. */
+    if (bike && bike->area) {
+        if (bike->area->id == 37 || bike->area->id == 14 || bike->area->id == 77 || bike->area->id == 89
+            || (bike->area->id == 0 && bike->matrix[3][1] > -400.0f)) {
             if (light > 0.35) {
-                light -= D_80190068;
+                light -= gFrameSeconds;
             }
         } else {
             if (light < 1.0) {
-                light += D_80190068;
+                light += gFrameSeconds;
             }
         }
         if (light > 1.0) {
@@ -526,20 +468,22 @@ void func_8002A358(Racer *racer)
     diffuse[1] = 255.0f * light;
     diffuse[2] = 255.0f * light;
     SET3(direction, 95.0f, 0.0f, -72.0f);
-    if (D_800D5B30) {
+
+    /* On Jedi difficulty the race is at night: weak light, stars and a dark, thicker fog. */
+    if (gJediDifficulty) {
         ambient[0] = 50.0f;
         ambient[1] = 50.0f;
         ambient[2] = 50.0f;
     }
-    func_800BBBE4(1, ambient, diffuse, direction);
-    if (D_800D5B30) {
-        D_80113100.unkCF8 |= 2;
-        D_80113100.unkCF8 |= 1;
+    lightSet(1, ambient, diffuse, direction);
+    if (gJediDifficulty) {
+        gLevelState.drawFlags |= DRAW_BACKGROUND;
+        gLevelState.drawFlags |= DRAW_STARS;
     } else {
-        D_80113100.unkCF8 &= ~2;
-        D_80113100.unkCF8 &= ~1;
+        gLevelState.drawFlags &= ~DRAW_BACKGROUND;
+        gLevelState.drawFlags &= ~DRAW_STARS;
     }
-    if (D_800D5B30) {
+    if (gJediDifficulty) {
         near = 950;
         fogRed = 18;
         fogGreen = 9;
@@ -559,25 +503,25 @@ void func_8002A358(Racer *racer)
     aspect = -1.0f;
     nearPlane = -1.0f;
     farPlane = 500.0f;
-    func_800BAFFC(fieldOfView, aspect, nearPlane, farPlane);
+    viewSetProjection(fieldOfView, aspect, nearPlane, farPlane);
     far = 999;
-    func_800BBBA8(near, far, color[0], color[1], color[2]);
+    fogSet(near, far, color[0], color[1], color[2]);
     red = color[0];
     green = color[1];
     blue = color[2];
-    func_800BBD20(red, green, blue);
+    backgroundSetColor(red, green, blue);
 }
 
 /* guess: four messages use the same display settings. */
 #define SHOW_RACE_HINT(message) { \
-    func_800077BC(hintX, hintY); \
-    func_80007870(hintText, hintBox, hintSeconds, hintSound, (message)); \
+    overlaySetMessagePosition(hintX, hintY); \
+    overlayShowMessage(hintSpeaker, hintText, hintSeconds, hintFlags, (message)); \
 }
 
 /* guess: the two crash paths share this update. PAL scales the random
  * float at 0x8002B2D8 and 0x8002B7C4 before adding the double base size. */
 #define UPDATE_BIKE_CRASH(bike) { \
-    (bike)->time += D_80190068; \
+    (bike)->time += gFrameSeconds; \
     smokeRoll = RANDOM(); \
     if (smokeRoll > smokeThreshold) { \
         position[0] = (bike)->pose.position[0]; \
@@ -587,15 +531,15 @@ void func_8002A358(Racer *racer)
         position[1] += (RANDOM() - 0.5) * 2; \
         position[2] += (RANDOM() - 0.5) * 2; \
         smokeSize = RANDOM() * 1 + minSmokeSize; \
-        func_80064A0C(position, 0, 0, smokeSize); \
+        particleAdd(position, 0, PARTICLE_KIND_PUFF, smokeSize); \
     } \
     if ((bike)->time > (bike)->duration) { \
-        func_800292D8((bike), RACER_GONE); \
+        bikeSetState((bike), BIKE_GONE); \
     } \
 }
 
 /* Moves one bike on by a frame. The bike of the player also runs the race. */
-void func_8002A5FC(Racer *racer)
+void bikeUpdate(Bike *bike)
 {
     int input;
     int alpha;
@@ -606,16 +550,16 @@ void func_8002A5FC(Racer *racer)
     int start;
 
     const int hintX = 32, hintY = 160;
-    const int hintText = 30, hintBox = 31;
+    const int hintSpeaker = ENTRY_SPEAKER, hintText = ENTRY_SPOKEN_TEXT;
     const float hintSeconds = 5.0f;
-    const int hintSound = 13;
+    const int hintFlags = OVERLAY_TRANSMISSION;
 
     const float fadeInSeconds = 0.6f;
     const float cameraBlendSeconds = 0.5f;
-    Racer *subject;
+    Bike *subject;
     Vec4 *lookAt;
     Actor *dolly;
-    PlaceMessage place;
+    FloatMessage place;
 
     const double flashCutoff = -0.5;
     const double smokeThreshold = 0.5;
@@ -623,197 +567,205 @@ void func_8002A5FC(Racer *racer)
     float smokeRoll, smokeSize;
     Vec3 direction;
 
-    if (racer->flags & RACER_PLAYER) {
-        D_800E2230 += D_80190068;
-        if (D_800DDE20 == GAME_BEGIN) {
-            D_800D5B48 = D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk18[3];
-            D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] =
-                ((signed char)D_8018D2C8.data.slots[D_8018D2C8.data.slot].unk14[3] & 0xF0) | (D_800D5B48 & 0xF);
-            func_80035F74();
-            D_800DDED4 = 0;
-            D_800DDEB0 = HINT_START;
-            D_800DDEB4 = 0.0f;
-            func_800077D0();
-            if (D_800DE134 > 0.0) {
+    if (bike->flags & BIKE_PLAYER) {
+        gLevelTime += gFrameSeconds;
+
+        /* Start all the bikes. In a demo the camera follows the rider at the back of the gang. */
+        if (gGameState == GAME_BEGIN) {
+            gControlLayout = SLOT.controlLayouts[LAYOUT_OF_BIKE];
+            SET_CONTROLS_OPTION(gControlLayout & 0xF);
+            optionsApply();
+            gGangArrived = 0;
+            gBikeHintState = HINT_START;
+            gBikeHintTime = 0.0f;
+            overlayResetMessage();
+            if (gDemoTime > 0.0) {
                 /* PAL looks up the subject and the view matrix separately. */
-                subject = (Racer *)func_800265F0(KIND_BIKE, 1);
-                D_801144C0->subject = subject;
-                lookAt = ((Racer *)func_800265F0(KIND_BIKE, 1))->matrix;
-                func_800097D8(CAMERA_BEHIND, lookAt, PLACE_MATRIX);
-                ((Racer *)func_800265F0(KIND_BIKE, 1))->node = ((Racer *)func_800265F0(KIND_BIKE, 0))->node;
-                ((Racer *)func_800265F0(KIND_BIKE, 1))->speed = RANDOM_RANGE(1.0, 400.0);
+                subject = (Bike *)actorFind(KIND_BIKE, 1);
+                ((Dolly *)gDollies)[1].target = (Actor *)subject;
+                lookAt = ((Bike *)actorFind(KIND_BIKE, 1))->matrix;
+                cameraSetTarget(CAMERA_BEHIND, lookAt, PLACE_MATRIX);
+                ((Bike *)actorFind(KIND_BIKE, 1))->node = ((Bike *)actorFind(KIND_BIKE, 0))->node;
+                ((Bike *)actorFind(KIND_BIKE, 1))->speed = RANDOM_RANGE(1.0, 400.0);
             }
-            D_800DDECC = 0.0f;
-            D_800DF6E8 = -100.0f;
-            func_80036220(D_8013E4E6);
-            D_800E2230 = 0.0;
-            D_8018F372 = 12;
-            D_8018F370 = 0;
-            D_800E2264 = 0.0f;
-            D_8018FB32 = NO_CAMERA;
-            D_8018D188 = racer->pose;
-            D_8018D180 = 0;
-            func_80009998(CAMERA_BEHIND);
-            start = 'LStr';
-            func_800267BC(KIND_BIKE, &start);
-            place.kind = 'jXYZ';
-            place.position[0] = -827.0f;
-            place.position[1] = -438.0f;
-            place.position[2] = 2.8f;
-            dolly = func_800265F0('Doly', 1);
-            func_80026744(dolly, &place);
-            racer->area = 0;
-            D_800E224C = 1.0f;
-            D_800DDE20 = GAME_FADE_IN;
-            func_80027674(fadeInSeconds);
-            func_80027D64();
-        } else if (D_800DDE20 == GAME_FADE_IN) {
-            func_80027D64();
-        } else if (D_800DDE20 == GAME_WON) {
-            func_800276B0(-1);
-        } else if (D_800DDE20 == GAME_OVER) {
-            func_800276B0(-2);
-        } else if (D_800DDE20 == GAME_AGAIN) {
-            func_800276B0(D_8013E4E6);
+            gBikeStallTime = 0.0f;
+            gCutsceneTime = -100.0f;
+            missionSelectByLevel(gLevel);
+            gLevelTime = 0.0;
+            gChallengePointsTotal = 12;
+            gChallengePoints = 0;
+            gMessageTime = 0.0f;
+            gChosenCamera = NO_CAMERA;
+            gBikeRespawnPose = bike->pose;
+            gBikeClipStarted = 0;
+            cameraSwitch(CAMERA_BEHIND);
+            start = MESSAGE_RACE_START;
+            actorSendAll(KIND_BIKE, &start);
+            place.kind = MESSAGE_SET_POSITION;
+            place.values[0] = -827.0f;
+            place.values[1] = -438.0f;
+            place.values[2] = 2.8f;
+            dolly = actorFind(KIND_DOLLY, 1);
+            actorSend(dolly, &place);
+            bike->area = 0;
+            gLivesAlpha = 1.0f;
+            gGameState = GAME_FADE_IN;
+            fadeStart(fadeInSeconds);
+            levelFadeIn();
+        } else if (gGameState == GAME_FADE_IN) {
+            levelFadeIn();
+        } else if (gGameState == GAME_WON) {
+            levelLeave(TO_NEXT_LEVEL);
+        } else if (gGameState == GAME_LOST) {
+            levelLeave(TO_GAME_OVER);
+        } else if (gGameState == GAME_AGAIN) {
+            levelLeave(gLevel);
         } else {
-            switch (D_800DDEB0) {
+            /* Messages tell the player to stop the gang, warn when it is close to Luke, and tell how the race ended. */
+            switch (gBikeHintState) {
             case HINT_START:
-                D_800DDEB0++;
-                D_800DDEB4 = 4.0f;
+                gBikeHintState++;
+                gBikeHintTime = 4.0f;
                 break;
-            case HINT_START + 1:
-                if (D_800DDEB4 < 0.0f) {
-                    D_800DDEB0++;
-                    SHOW_RACE_HINT(D_800D57B0);
+            case HINT_START_WAIT:
+                if (gBikeHintTime < 0.0f) {
+                    gBikeHintState++;
+                    SHOW_RACE_HINT(gTextStopGang);
                 } else {
-                    D_800DDEB4 -= D_80190068;
+                    gBikeHintTime -= gFrameSeconds;
                 }
                 break;
             case HINT_CLOSE:
-                if (D_800DDEB4 < 0.0f) {
-                    D_800DDEB0++;
-                    D_800DDEB4 = 5.0f;
-                    SHOW_RACE_HINT(D_800D5520);
+                if (gBikeHintTime < 0.0f) {
+                    gBikeHintState++;
+                    gBikeHintTime = 5.0f;
+                    SHOW_RACE_HINT(gTextGangNearLuke);
                 } else {
-                    D_800DDEB4 -= D_80190068;
+                    gBikeHintTime -= gFrameSeconds;
                 }
                 break;
             case HINT_LOST:
-                if (D_800DDEB4 < 0.0f) {
-                    D_800DDEB4 = 5.0f;
-                    D_800DDEB0++;
-                    SHOW_RACE_HINT(D_800D55F4);
+                if (gBikeHintTime < 0.0f) {
+                    gBikeHintTime = 5.0f;
+                    gBikeHintState++;
+                    SHOW_RACE_HINT(gTextLukeLost);
                 } else {
-                    D_800DDEB4 -= D_80190068;
+                    gBikeHintTime -= gFrameSeconds;
                 }
                 break;
-            case HINT_LOST + 1:
-                if (D_800DDEB4 < 0.0f) {
-                    if (--D_800E2330 < 0) {
-                        END_LEVEL(GAME_OVER)
+            case HINT_LOST_WAIT:
+                if (gBikeHintTime < 0.0f) {
+                    if (--gLives < 0) {
+                        END_LEVEL(GAME_LOST)
                     } else {
                         END_LEVEL(GAME_AGAIN)
                     }
                 } else {
-                    D_800DDEB4 -= D_80190068;
+                    gBikeHintTime -= gFrameSeconds;
                 }
                 break;
             case HINT_WON:
-                D_800DDEB0++;
-                D_800DDEB4 = 2.0f;
+                gBikeHintState++;
+                gBikeHintTime = 2.0f;
                 break;
-            case HINT_WON + 1:
-                if (D_800DDEB4 < 0.0f) {
-                    D_800DDEB0++;
-                    SHOW_RACE_HINT(D_800D57E0);
+            case HINT_WON_WAIT:
+                if (gBikeHintTime < 0.0f) {
+                    gBikeHintState++;
+                    SHOW_RACE_HINT(gTextGangBeaten);
                 } else {
-                    D_800DDEB4 -= D_80190068;
+                    gBikeHintTime -= gFrameSeconds;
                 }
                 break;
             }
         }
-        func_80029200(racer);
-        func_8002A358(racer);
-        func_8002966C(racer);
-        if (D_800DF6E8 >= 0.0f) {
-            D_8018F438[3][0] = racer->matrix[3][0] + 1.5;
-            D_8018F438[3][1] += D_80190068;
-            D_800DF6E8 -= D_80190068;
-            if (D_800DF6E8 <= 0.0f) {
-                if (D_800DDED4) {
+        bikeUpdateCheckpoint(bike);
+        bikeUpdateLighting(bike);
+        bikeUpdateDisplay(bike);
+
+        /* After the scene at the finish the level is won or, if the gang was there first, starts again. */
+        if (gCutsceneTime >= 0.0f) {
+            gFreeCameraMatrix[3][0] = bike->matrix[3][0] + 1.5;
+            gFreeCameraMatrix[3][1] += gFrameSeconds;
+            gCutsceneTime -= gFrameSeconds;
+            if (gCutsceneTime <= 0.0f) {
+                if (gGangArrived) {
                     END_LEVEL(GAME_AGAIN)
                 } else {
                     END_LEVEL(GAME_WON)
                 }
             }
         }
-        lean = racer->pose.angles[2];
-        pitch = 0.1f - ABS(lean) * 0.001 + ABS(racer->turn) / 200.0f;
-        pitch += D_800DDECC / 10.0;
+
+        /* The motor sounds higher with speed and while the bike is stuck, and lower in a curve. */
+        lean = bike->pose.angles[2];
+        pitch = 0.1f - ABS(lean) * 0.001 + ABS(bike->forwardSpeed) / 200.0f;
+        pitch += gBikeStallTime / 10.0;
         if (pitch < 0.05) {
             pitch = 0.05f;
         }
         volume = 24000.0f;
-        func_800072C0(0x7B, 6, pitch, volume, 1);
-        if (D_800DDEA8 > flashCutoff) {
-            D_800DDEA8 -= D_80190068;
-            alpha = D_800DDEA8 / 1.0 * 255.0;
+        soundPlay(SOUND_MOTOR, 6, pitch, volume, 1);
+
+        /* The picture comes back from black after a crash, and flashes orange when it hits a wall too hard. */
+        if (gBikeRespawnFade > flashCutoff) {
+            gBikeRespawnFade -= gFrameSeconds;
+            alpha = gBikeRespawnFade / 1.0 * 255.0;
             CLAMP_BYTE(alpha)
-            func_800093DC(FADE_COLOR, 0, 0);
-            func_800093DC(FADE_STRENGTH, 0, alpha);
-        } else if (D_800DDEAC > flashCutoff) {
-            D_800DDEAC -= D_80190068;
-            alpha = D_800DDEAC / 1.0 * 255.0;
+            overlaySetPosition(COVER_RED_GREEN, 0, 0);
+            overlaySetPosition(COVER_BLUE_ALPHA, 0, alpha);
+        } else if (gBikeCrashFlash > flashCutoff) {
+            gBikeCrashFlash -= gFrameSeconds;
+            alpha = gBikeCrashFlash / 1.0 * 255.0;
             CLAMP_BYTE(alpha)
-            func_800093DC(FADE_COLOR, 255, 128);
-            func_800093DC(FADE_STRENGTH, 0, alpha);
+            overlaySetPosition(COVER_RED_GREEN, 255, 128);
+            overlaySetPosition(COVER_BLUE_ALPHA, 0, alpha);
         }
-        func_80017B50(&input);
-        switch (racer->state) {
-        case RACER_RIDES:
-            if (D_800DF6E8 < 0.0
-                && ((CONTROLS.bike.view & D_80114668->mask) || (CONTROLS.camera[0] & D_80114668->mask)
-                    || (CONTROLS.camera[1] & D_80114668->mask)
-                    || (CONTROLS.camera[2] & D_80114668->mask)
-                    || (CONTROLS.camera[3] & D_80114668->mask))) {
-                if (D_800E2F84 == 0) {
-                    if (D_800D1388 == CAMERA_FRONT) {
-                        D_8018FB32 = CAMERA_BEHIND;
-                        func_8000987C(CAMERA_BEHIND, cameraBlendSeconds);
-                    } else if (D_800D1388 == CAMERA_BEHIND) {
-                        D_8018FB32 = CAMERA_FRONT;
-                        func_8000987C(CAMERA_FRONT, cameraBlendSeconds);
+        inputReadFlags(&input); /* legacy bitmask, unused */
+        switch (bike->state) {
+        case BIKE_RIDES:
+            if (gCutsceneTime < 0.0
+                && (HELD(bike.view) || HELD(camera[0]) || HELD(camera[1])
+                    || HELD(camera[2]) || HELD(camera[3]))) {
+                if (gCameraButtonDelay == 0) {
+                    if (gCameraIndex == CAMERA_EYES) {
+                        gChosenCamera = CAMERA_BEHIND;
+                        cameraMoveTo(CAMERA_BEHIND, cameraBlendSeconds);
+                    } else if (gCameraIndex == CAMERA_BEHIND) {
+                        gChosenCamera = CAMERA_EYES;
+                        cameraMoveTo(CAMERA_EYES, cameraBlendSeconds);
                     }
                 }
-                D_800E2F84 = 2;
-            } else if (D_800E2F84 > 0) {
-                D_800E2F84--;
+                gCameraButtonDelay = 2;
+            } else if (gCameraButtonDelay > 0) {
+                gCameraButtonDelay--;
             }
-            func_80009834(CAMERA_FRONT, &racer->area);
-            func_80009834(6, &racer->area);
+            cameraSetArea(CAMERA_EYES, &bike->area);
+            cameraSetArea(CAMERA_NEAR, &bike->area);
             break;
-        case RACER_CRASHES:
-            UPDATE_BIKE_CRASH(racer);
+        case BIKE_CRASHES:
+            UPDATE_BIKE_CRASH(bike);
             break;
-        case RACER_GONE:
-            racer->time += D_80190068;
-            if (racer->flags & RACER_PLAYER) {
-                if (racer->time < 1.1) {
-                    if (racer->time < 1.0) {
-                        alpha = racer->time / 1.0 * 255.0;
+        case BIKE_GONE:
+            bike->time += gFrameSeconds;
+
+            /* Fade to black, then put the rider back where the progress marker last moved. */
+            if (bike->flags & BIKE_PLAYER) {
+                if (bike->time < 1.1) {
+                    if (bike->time < 1.0) {
+                        alpha = bike->time / 1.0 * 255.0;
                         CLAMP_BYTE(alpha)
-                        func_800093DC(FADE_COLOR, 0, 0);
-                        func_800093DC(FADE_STRENGTH, 0, alpha);
+                        overlaySetPosition(COVER_RED_GREEN, 0, 0);
+                        overlaySetPosition(COVER_BLUE_ALPHA, 0, alpha);
                     }
                 } else {
-                    func_800093DC(FADE_COLOR, 0, 0);
-                    func_800093DC(FADE_STRENGTH, 0, 255);
-                    func_800292D8(racer, RACER_RIDES);
-                    racer->health = 100;
-                    D_800DDEA8 = 1.5f;
-                    D_800E224C = 1.0f;
-                    if (D_800DDEB0 < HINT_LOST) {
-                        D_800DDEB0 = 5;
+                    overlaySetPosition(COVER_RED_GREEN, 0, 0);
+                    overlaySetPosition(COVER_BLUE_ALPHA, 0, 255);
+                    bikeSetState(bike, BIKE_RIDES);
+                    bike->health = 100;
+                    gBikeRespawnFade = 1.5f;
+                    gLivesAlpha = 1.0f;
+                    if (gBikeHintState < HINT_LOST) {
+                        gBikeHintState = HINT_IDLE;
                     }
                     direction[0] = RANDOM_RANGE(-1.0, 1.0);
                     direction[1] = RANDOM_RANGE(-1.0, 1.0);
@@ -821,20 +773,20 @@ void func_8002A5FC(Racer *racer)
                     vec3Normalize(direction);
                     direction[2] = 0.1f;
                     vec3Normalize(direction);
-                    racer->pose = D_8018D188;
-                    func_80010B54(racer->matrix, &racer->pose);
-                    func_8001193C(racer->node, 0, 0xFFFF, 0, 0);
+                    bike->pose = gBikeRespawnPose;
+                    mat4FromPose(bike->matrix, &bike->pose);
+                    SHOW_NODE(bike->node);
                 }
             }
             break;
         }
     } else {
-        racer->unk108 += D_80190068;
-        if (racer->unk108 > (RANDOM() + 1.0) * 0.3) {
-            racer->unk108 = 0.0f;
+        bike->unk108 += gFrameSeconds;
+        if (bike->unk108 > (RANDOM() + 1.0) * 0.3) {
+            bike->unk108 = 0.0f;
         }
-        if (racer->state == RACER_CRASHES) {
-            UPDATE_BIKE_CRASH(racer);
+        if (bike->state == BIKE_CRASHES) {
+            UPDATE_BIKE_CRASH(bike);
         }
     }
 }
@@ -842,144 +794,122 @@ void func_8002A5FC(Racer *racer)
 #undef UPDATE_BIKE_CRASH
 #undef SHOW_RACE_HINT
 
-#define ALL 0xFFFF
-#define DT D_80190068
-#define BIKE(r) ((Bike *)(r))
-
-#define COPY3(out, v) \
-    (out)[0] = (v)[0]; \
-    (out)[1] = (v)[1]; \
-    (out)[2] = (v)[2]
-#define DIFFERENCE(out, a, b) \
-    (out)[0] = (a)[0] - (b)[0]; \
-    (out)[1] = (a)[1] - (b)[1]; \
-    (out)[2] = (a)[2] - (b)[2]
-#define ADD_SCALED(out, base, scale, dir) \
-    (out)[0] = (base)[0] + (dir)[0] * (scale); \
-    (out)[1] = (base)[1] + (dir)[1] * (scale); \
-    (out)[2] = (base)[2] + (dir)[2] * (scale)
-#define MOVE_ALONG(pos, dir, scale) \
-    (pos)[0] = (pos)[0] + (dir)[0] * (scale); \
-    (pos)[1] = (pos)[1] + (dir)[1] * (scale); \
-    (pos)[2] = (pos)[2] + (dir)[2] * (scale)
-/* guess: one frame's move along D_8018D280. A macro, because the call at 0x8002C2B8 begins a basic block of its own. */
+/* guess: one frame's move along gBikeScratch. A macro, because the call at 0x8002C2B8 begins its own basic block. */
 #define MOVE_POINT(out, from, speed) \
     do { \
-        vec3AddScaled(out, from, (speed) * DT, D_8018D280); \
+        vec3AddScaled(out, from, (speed) * gFrameSeconds, gBikeScratch); \
     } while (0)
 #define LENGTH_SQUARED(v) ((v)[0] * (v)[0] + (v)[1] * (v)[1] + (v)[2] * (v)[2])
 #define DOT(a, b) ((a)[0] * (b)[0] + (a)[1] * (b)[1] + (a)[2] * (b)[2])
 #define IABS(x) ((x) < 0 ? -(x) : (x))
-#define MAX(a, b) ((a) < (b) ? (b) : (a))
+/* As MAX, but asked the other way round, which changes the code */
+#define LARGER(a, b) ((a) < (b) ? (b) : (a))
 
-#define BIKE_POINTS(points, racer) \
-    COPY3((points)[1], (racer)->pose.position); \
-    vec3AddScaled((points)[0], (points)[1], frontOffset, (racer)->matrix[1]); \
-    vec3AddScaled((points)[2], (points)[1], rearOffset, (racer)->matrix[1])
+#define BIKE_POINTS(points, bike) \
+    COPY3((points)[1], (bike)->pose.position); \
+    vec3AddScaled((points)[0], (points)[1], frontOffset, (bike)->matrix[1]); \
+    vec3AddScaled((points)[2], (points)[1], rearOffset, (bike)->matrix[1])
 
-/* guess: a button of the control layout in use is held */
-#define BUTTON(name) (D_80114668[0].mask & CONTROLS.name)
-#define STICK_X ((float)D_80114668[0].stickX)
-#define STICK_Y ((float)D_80114668[0].stickY)
-
-/* guess: the blend between two clips of the rider, from D_800DDED8 to D_800DDEDC */
+/* Blends between timestamps in the single 'Bike' rider clip: 1.0 lean left, 1.5 upright,
+ * 2.0 lean right, 3.0 brake/impact, 3.5 fore-aft center, 4.0 reverse. */
 #define BLEND(target, up, down, from, to) \
-    if (D_800DDEDC == (target)) { \
-        D_800DDEE0 += (up); \
-        if (D_800DDEE0 > clipEnd) { \
-            D_800DDEE0 = 0.95f; \
+    if (gBikeClipTargetTime == (target)) { \
+        gBikeClipBlend += (up); \
+        if (gBikeClipBlend > clipEnd) { \
+            gBikeClipBlend = 0.95f; \
         } \
     } else { \
-        D_800DDEE0 -= (down); \
-        if (D_800DDEE0 < 0.0) { \
-            D_800DDEE0 = 0.0f; \
+        gBikeClipBlend -= (down); \
+        if (gBikeClipBlend < 0.0) { \
+            gBikeClipBlend = 0.0f; \
         } \
-        if (D_800DDEE0 < clipStart) { \
-            D_800DDED8 = (from); \
-            D_800DDEDC = (to); \
+        if (gBikeClipBlend < clipStart) { \
+            gBikeClipStartTime = (from); \
+            gBikeClipTargetTime = (to); \
         } \
     }
 
 /* guess: the fade is a separate statement macro in both riding modes. */
 #define FADE(down) \
     do { \
-        D_800DDEE0 -= (down); \
-        if (D_800DDEE0 < 0.0) { \
-            D_800DDEE0 = 0.0f; \
+        gBikeClipBlend -= (down); \
+        if (gBikeClipBlend < 0.0) { \
+            gBikeClipBlend = 0.0f; \
         } \
-        if (D_800DDEE0 < clipStart) { \
-            D_800DDED8 = 1.5f; \
-            D_800DDEDC = 1.0f; \
+        if (gBikeClipBlend < clipStart) { \
+            gBikeClipStartTime = 1.5f; \
+            gBikeClipTargetTime = 1.0f; \
         } \
     } while (0)
 
-/* guess: the height query and the two wheel adjustments were statement macros. */
+/* guess: the height query and the hover wobble were statement macros. */
 #define GROUND_AT(point, pos, up, forward) \
     do { \
         COPY3(point, pos); \
-        (point)[2] = func_8001FFE8((point)[0], (point)[1], (up), (forward)); \
+        (point)[2] = terrainGetFirstHeight((point)[0], (point)[1], (up), (forward)); \
     } while (0)
 
-#define WOBBLE_WHEELS(front, rear, sine, cosine) \
+#define WOBBLE_HOVER(front, rear, sine, cosine) \
     do { \
-        sinCosDegrees((float)D_80190078 * 120.0, &(sine), &(cosine)); \
+        sinCosDegrees((float)gPreviousTime * 120.0, &(sine), &(cosine)); \
         (front) += (sine) * 0.001 * 10.0; \
         (rear) += (sine) * 0.001 * 10.0; \
     } while (0)
 
-#define CRASH_SOUND \
+/* One bump in ten makes somebody scream. */
+#define SCREAM_SOMETIMES \
     if (RANDOM() > 0.9) { \
-        func_800072C0(0x60, 6, RANDOM_RANGE(0.9, 1.1) * 0.25, 32700, 0); \
+        soundPlay(SOUND_MAN_DIES, 6, RANDOM_RANGE(0.9, 1.1) * 0.25, 32700, 0); \
     }
 
-#define CHOOSE_STEER steer = ABS(D_800DDEC4) > hardTurn ? 2.4f : 1.4f
+#define CHOOSE_IMPACT_SCALE impactScale = ABS(gBikeKick) > hardKick ? 2.4f : 1.4f
 
-#define COUNT_BUMPS \
-    D_800DDF04 += DT; \
-    if (ABS(D_800DDEC4) > hardTurn) { \
-        D_800DDF04 += DT; \
+#define ADD_BUMP_TIME \
+    gGangBumpTime += gFrameSeconds; \
+    if (ABS(gBikeKick) > hardKick) { \
+        gGangBumpTime += gFrameSeconds; \
     } \
-    if (D_800DDF04 > BY_DIFFICULTY(1.0, 2.5, 4.75)) { \
-        other->flags |= RACER_ARRIVED; \
-        D_800DDF0C = 0.0f; \
+    if (gGangBumpTime > BY_DIFFICULTY(1.0, 2.5, 4.75)) { \
+        other->flags |= BIKE_SPINS_OUT; \
+        gGangSpinoutTime = 0.0f; \
     }
 
 /* guess: a macro, because each use is a basic block of its own, see 0x8002F638 and 0x8002F784 */
 #define ENABLE_BACK_FACES() \
     do { \
-        D_800D1180 = 1; \
+        gRaysHitBacks = 1; \
     } while (0)
 
 #define CLAMP_SIDE(x) \
-    if ((x) > D_800DE0D8) { \
-        (x) = D_800DE0D8; \
+    if ((x) > gBikeSideLimit) { \
+        (x) = gBikeSideLimit; \
     } \
-    if ((x) < -D_800DE0D8) { \
-        (x) = -D_800DE0D8; \
+    if ((x) < -gBikeSideLimit) { \
+        (x) = -gBikeSideLimit; \
     }
 
-/* Update the player's bike. */
-void func_8002B818(Racer *racer)
+/* Updates the player's bike physics, collisions, rider clip and camera poses, or delegates gang bikes. */
+void bikeUpdateLate(Bike *bike)
 {
-    static float D_800DE0B4 = 1.0f;                         /* guess: radius of the front point */
-    static float D_800DE0B8 = 1.0f;                         /* and of the rear point */
-    static float D_800DE0BC = 0.0f;                         /* turn of the last frame */
-    static Vec3 D_800DE0C0 = { 0.0f, 0.0f, 0.0f };          /* guess: velocity of the front point */
-    static Vec3 D_800DE0CC = { 0.0f, 0.0f, 0.0f };          /* and of the rear point */
-    static float D_800DE0D8 = 0.1f;                         /* guess: how far the camera may move to the side */
-    static float D_800DE0DC = 0.1f;
+    static float gBikeFrontHover = 1.0f;                    /* front hover height (half the push-out radius) */
+    static float gBikeRearHover = 1.0f;                     /* rear hover height (half the push-out radius) */
+    static float gBikeLastSpeed = 0.0f;                     /* previous frame's signed forward speed */
+    static Vec3 gBikeFrontVelocity = { 0.0f, 0.0f, 0.0f };  /* vertical velocity of the front point under gravity */
+    static Vec3 gBikeRearVelocity = { 0.0f, 0.0f, 0.0f };   /* vertical velocity of the rear point under gravity */
+    static float gBikeSideLimit = 0.1f;                     /* max sideways shift of front/rear points, used on crash */
+    static float gBikeSideShift = 0.1f;                     /* peak sideways shift recorded during the frame */
 
     /* guess: local names and order, including which limits were named. As in
-     * func_80030FF0, BIKE_POINTS uses the two offsets from this frame.
-     * The wheel and clip comparisons use doubles, their stores use floats. */
+     * bikeUpdateGang, BIKE_POINTS uses the two offsets from this frame.
+     * The hover and clip comparisons use doubles, their stores use floats. */
     Pose saved;
     Pose pose;
     Pose view;
 
-    const double steeringSpeed = 0.045;
+    const double kickAndDustThreshold = 0.045;
     const double deadZone = 0.01;
     const double sideSpeed = 20.0;
-    const double hardTurn = 0.2;
+    const double hardKick = 0.2;
     float *impactBank;
 
     float frontRadius;
@@ -1001,8 +931,8 @@ void func_8002B818(Racer *racer)
     Vec3 up;
     Vec3 forward;
     Vec3 normal;
-    Vec3 final0;
-    Vec3 final2;
+    Vec3 finalFront;
+    Vec3 finalRear;
     Vec3 low;
     Vec3 high;
 
@@ -1012,6 +942,7 @@ void func_8002B818(Racer *racer)
     float tilt;
     const float degreesPerTurn = 360.0f;
 
+    /* Legacy inputReadFlags bits; inputReadFlags only sets 0x1000000, so these stay 0. */
     short press100;
     short press4;
     const short *accelDelay;
@@ -1023,7 +954,7 @@ void func_8002B818(Racer *racer)
 
     const double stickScale = 100.0;
     const double drag = 0.05;
-    const double minWheel = 0.5;
+    const double minHover = 0.5;
     const double maxFront = 1.5;
     const double minHeight = 1.0;
     const double settleRate = 0.1;
@@ -1057,13 +988,13 @@ void func_8002B818(Racer *racer)
     const double crashRadiusSquared = 110.25;
     double pitch;
 
-    BikeMessage sleep;
-    Racer *other;
+    BikeMessage clipSpeed;
+    Bike *other;
     const float radius = 2.0f;
     Vec3 theirs[3];
     Vec3 cross;
     Vec3 delta;
-    KindMessage wake;
+    KindMessage clipState;
 
     float speed;
     float offset;
@@ -1072,17 +1003,17 @@ void func_8002B818(Racer *racer)
     float ratio;
     int bankState;
     float distance;
-    ValueMessage dist;
+    AmountMessage dist;
 
     float limit;
     float soft;
-    float steer;
+    float impactScale;
     float push;
 
-    int hitFront;
-    int hitFrontRear;
-    int hitRearRear;
-    int hitRearFront;
+    int hitFrontToRear;
+    int hitRearToFront;
+    int hitRearToRear;
+    int hitFrontToFront;
     const double wallLimit = 0.5735;
     int crashMe;
     int crashOther;
@@ -1090,71 +1021,72 @@ void func_8002B818(Racer *racer)
     const double stallTime = 30.0;
     const double crashSpeed = 0.15;
 
-    if (!(racer->flags & RACER_PLAYER)) {
-        func_80030FF0(racer);
+    if (!(bike->flags & BIKE_PLAYER)) {
+        bikeUpdateGang(bike);
     } else {
-        saved = racer->pose;
-        BIKE_POINTS(points, racer);
-        func_80017B50(&buttons);
-        speed = racer->speed;
-        accelDelay = &D_800DDEB8;
+        saved = bike->pose;
+        BIKE_POINTS(points, bike);
+        inputReadFlags(&buttons);
+        speed = bike->speed;
+        accelDelay = &gBikeAccelerateDelay;
 
-        /* Steering */
-        if (!BUTTON(bike.right) && !BUTTON(bike.left)) {
-            D_800DDED0 = 0;
+        /* Sideways kick (Left/Right Kick buttons) */
+        if (!BUTTON(bike.rightKick) && !BUTTON(bike.leftKick)) {
+            gBikeKickLocked = 0;
         }
-        if (D_800DDED0 == 0) {
-            if (BUTTON(bike.left) && BUTTON(bike.right)) {
-                D_800DDED0 = 0;
-            } else if (racer->speed > steeringSpeed) {
-                if (D_800DF6E8 < 0.0 && BUTTON(bike.right) && D_800DDEC4 >= 0.0) {
-                    D_800DDEC4 += 8.0 * DT;
-                } else if (D_800DF6E8 < 0.0 && BUTTON(bike.left) && D_800DDEC4 <= 0.0) {
-                    D_800DDEC4 -= 8.0 * DT;
+        if (gBikeKickLocked == 0) {
+            if (BUTTON(bike.leftKick) && BUTTON(bike.rightKick)) {
+                gBikeKickLocked = 0;
+            } else if (bike->speed > kickAndDustThreshold) {
+                if (gCutsceneTime < 0.0 && BUTTON(bike.rightKick) && gBikeKick >= 0.0) {
+                    gBikeKick += 8.0 * gFrameSeconds;
+                } else if (gCutsceneTime < 0.0 && BUTTON(bike.leftKick) && gBikeKick <= 0.0) {
+                    gBikeKick -= 8.0 * gFrameSeconds;
                 }
             }
         }
-        if (D_800DDEC4 > 1.0) {
-            D_800DDED0 = 1;
-            D_800DDEC4 = 1.0f;
+        if (gBikeKick > 1.0) {
+            gBikeKickLocked = 1;
+            gBikeKick = 1.0f;
         }
-        if (D_800DDEC4 < -1.0) {
-            D_800DDED0 = 1;
-            D_800DDEC4 = -1.0f;
+        if (gBikeKick < -1.0) {
+            gBikeKickLocked = 1;
+            gBikeKick = -1.0f;
         }
-        if (ABS(D_800DDEC4) < deadZone) {
-            D_800DDEC4 = 0.0f;
+        if (ABS(gBikeKick) < deadZone) {
+            gBikeKick = 0.0f;
         } else {
-            D_800DDEC4 *= 0.8;
+            gBikeKick *= 0.8;
         }
-        if (D_800DDEC8 > 1.0) {
-            D_800DDEC8 = 1.0f;
+        if (gBikeImpactBank > 1.0) {
+            gBikeImpactBank = 1.0f;
         }
-        if (D_800DDEC8 < -1.0) {
-            D_800DDEC8 = -1.0f;
+        if (gBikeImpactBank < -1.0) {
+            gBikeImpactBank = -1.0f;
         }
-        if (ABS(D_800DDEC8) < deadZone) {
-            D_800DDEC8 = 0.0f;
+        if (ABS(gBikeImpactBank) < deadZone) {
+            gBikeImpactBank = 0.0f;
         } else {
-            D_800DDEC8 *= 0.8;
+            gBikeImpactBank *= 0.8;
         }
 
-        if (racer->state != RACER_CRASHES && racer->state != RACER_GONE && racer->state != RACER_UNK5
-            && (BUTTON(bike.accelerate) || BUTTON(bike.brake)) && D_800DF6E8 < 0.0 && D_8018FB32 > 0) {
-            func_8000987C(D_8018FB32, 0.5f);
+        /* Speeding up or braking brings back the view that the player chose. */
+        if (bike->state != BIKE_CRASHES && bike->state != BIKE_GONE && bike->state != BIKE_UNK5
+            && (BUTTON(bike.accelerate) || BUTTON(bike.brake)) && gCutsceneTime < 0.0 && gChosenCamera > 0) {
+            cameraMoveTo(gChosenCamera, 0.5f);
         }
 
-        /* Speed */
+        /* Speed: throttle, brake, or drag if neither is held. Steering costs no speed. */
         if (*accelDelay <= 0 && BUTTON(bike.accelerate)) {
-            speed += 0.2 * DT;
-        } else if (D_800DDEBC <= 0 && BUTTON(bike.brake)) {
-            speed -= 0.4 * DT;
+            speed += 0.2 * gFrameSeconds;
+        } else if (gBikeBrakeDelay <= 0 && BUTTON(bike.brake)) {
+            speed -= 0.4 * gFrameSeconds;
         } else {
             if (speed > 0.075) {
-                speed -= drag * DT;
+                speed -= drag * gFrameSeconds;
             }
             if (speed < 0.0) {
-                speed += drag * DT;
+                speed += drag * gFrameSeconds;
             }
         }
         if (speed > 0.25) {
@@ -1163,122 +1095,124 @@ void func_8002B818(Racer *racer)
         if (speed < -0.05) {
             speed = -0.05f;
         }
-        if (D_800DF6E8 >= 0.0) {
+        if (gCutsceneTime >= 0.0) {
             speed = 0.03f;
         }
-        racer->speed = (racer->speed + speed) / smoothing;
-        if (racer->state == RACER_CRASHES || racer->state == RACER_GONE) {
-            racer->speed = 0.0f;
+        bike->speed = (bike->speed + speed) / smoothing;
+        if (bike->state == BIKE_CRASHES || bike->state == BIKE_GONE) {
+            bike->speed = 0.0f;
         }
-        if (D_800DDEB8 > 0) {
-            D_800DDEB8--;
+        if (gBikeAccelerateDelay > 0) {
+            gBikeAccelerateDelay--;
         }
-        if (D_800DDEBC > 0) {
-            D_800DDEBC--;
+        if (gBikeBrakeDelay > 0) {
+            gBikeBrakeDelay--;
         }
 
-        speed = racer->speed;
-        mat4Copy(matrix, racer->matrix);
-        racer->speed = speed;
-        func_800105F8(matrix, &pose);
+        speed = bike->speed;
+        mat4Copy(matrix, bike->matrix);
+        bike->speed = speed;
+        mat4ToPose(matrix, &pose);
         COPY3(point, matrix[3]);
         SET3(up, 0.0, 0.0, 1.0);
         SET3(forward, 0.0, 1.0, 0.0);
-        racer->area = func_8000C7F8(racer->area, point);
-        if (racer->flags & RACER_PLAYER) {
-            if (racer->area) {
-                if (racer->area->id == 0x18) {
-                    if (D_8018D180 == 0) {
-                        wake.kind = 'Wake';
-                        func_80026744(func_800265F0('Anim', 0), &wake);
-                        sleep.kind = 'Spee';
-                        sleep.name = 'sdck';
-                        sleep.value = 0.0001f;
-                        func_80026744(func_800265F0('Anim', 0), &sleep);
+        bike->area = areaPutOnFloorQuietly(bike->area, point);
+        if (bike->flags & BIKE_PLAYER) {
+            /* Control clip actor 0 ('sdck') as the player passes areas 0x18..0x20. */
+            if (bike->area) {
+                if (bike->area->id == 0x18) {
+                    if (gBikeClipStarted == 0) {
+                        clipState.kind = MESSAGE_WAKE;
+                        actorSend(actorFind(KIND_CLIP_ACTOR, 0), &clipState);
+                        clipSpeed.kind = MESSAGE_SET_CLIP_SPEED;
+                        clipSpeed.name = 'sdck';
+                        clipSpeed.value = 0.0001f;
+                        actorSend(actorFind(KIND_CLIP_ACTOR, 0), &clipSpeed);
                     }
-                } else if (racer->area->id == 0x1A) {
-                    if (D_8018D180 == 0) {
-                        wake.kind = 'Wake';
-                        func_80026744(func_800265F0('Anim', 0), &wake);
-                        sleep.kind = 'Spee';
-                        sleep.name = 'sdck';
-                        sleep.value = 12.0f;
-                        func_80026744(func_800265F0('Anim', 0), &sleep);
-                        D_8018D180 = 1;
+                } else if (bike->area->id == 0x1A) {
+                    if (gBikeClipStarted == 0) {
+                        clipState.kind = MESSAGE_WAKE;
+                        actorSend(actorFind(KIND_CLIP_ACTOR, 0), &clipState);
+                        clipSpeed.kind = MESSAGE_SET_CLIP_SPEED;
+                        clipSpeed.name = 'sdck';
+                        clipSpeed.value = 12.0f;
+                        actorSend(actorFind(KIND_CLIP_ACTOR, 0), &clipSpeed);
+                        gBikeClipStarted = 1;
                     }
-                } else if (racer->area->id == 0x20) {
-                    wake.kind = 'Slep';
-                    func_80026744(func_800265F0('Anim', 0), &wake);
+                } else if (bike->area->id == 0x20) {
+                    clipState.kind = MESSAGE_SLEEP;
+                    actorSend(actorFind(KIND_CLIP_ACTOR, 0), &clipState);
                 }
             }
-            func_8005BA00(racer, racer->area);
+            propTouchNearby((Actor *)bike, bike->area);
         }
         press100 = buttons & 0x100;
         press4 = buttons & 4;
         press20 = buttons & 0x20;
-        COPY3(heading, racer->matrix[1]);
+        COPY3(heading, bike->matrix[1]);
 
-        fast = ABS(racer->speed * 14.0);
-        if (DT == 0) {
-            racer->turn = 1.0f;
+        fast = ABS(bike->speed * 14.0);
+        if (gFrameSeconds == 0) {
+            bike->forwardSpeed = 1.0f;
         } else {
-            racer->turn = fast / 0.05;
+            bike->forwardSpeed = fast / 0.05;
         }
-        if (racer->speed < 0.0f) {
-            racer->turn = -racer->turn;
+        if (bike->speed < 0.0f) {
+            bike->forwardSpeed = -bike->forwardSpeed;
         }
-        BIKE(racer)->shown = pose;
+        bike->shown = pose;
 
-        ratio = racer->speed / 0.15;
+        /* Ask the chaser to stay farther back as the bike speeds up. */
+        ratio = bike->speed / 0.15;
         if (ratio < 0.5) {
             ratio = 0.5f;
         }
         if (ratio > 1.0) {
             ratio = 1.0f;
         }
-        dist.kind = 'dist';
+        dist.kind = MESSAGE_SET_DISTANCE;
         ratio *= 9.0;
-        dist.value = ratio;
-        func_80026744(func_800265F0('Trak', 0), &dist);
+        dist.amount = ratio;
+        actorSend(actorFind(KIND_CHASER, 0), &dist);
 
-        mat4GetRow3(racer->matrix, 1, row);
-        SET3(D_8018D280, row[0], row[1], 0.0f);
-        MOVE_POINT(racer->pose.position, saved.position, racer->turn);
+        mat4GetRowVec3(bike->matrix, 1, row);
+        SET3(gBikeScratch, row[0], row[1], 0.0f);
+        MOVE_POINT(bike->pose.position, saved.position, bike->forwardSpeed);
 
         /* The clip of the rider */
-        if (D_800DE134 > 0.0) {
-            if (((Racer *)func_800265F0(KIND_BIKE, 1))->pose.angles[2] < -10.0f) {
-                BLEND(1.0, DT * 4.0, DT * 4.0, 1.5f, 1.0f)
-            } else if (((Racer *)func_800265F0(KIND_BIKE, 1))->pose.angles[2] > 10.0f) {
-                BLEND(2.0, DT * 4.0, DT * 4.0, 1.5f, 2.0f)
+        if (gDemoTime > 0.0) {
+            if (((Bike *)actorFind(KIND_BIKE, 1))->pose.angles[2] < -10.0f) {
+                BLEND(1.0, gFrameSeconds * 4.0, gFrameSeconds * 4.0, 1.5f, 1.0f)
+            } else if (((Bike *)actorFind(KIND_BIKE, 1))->pose.angles[2] > 10.0f) {
+                BLEND(2.0, gFrameSeconds * 4.0, gFrameSeconds * 4.0, 1.5f, 2.0f)
             } else {
-                FADE(DT * 2.0);
+                FADE(gFrameSeconds * 2.0);
             }
-        } else if (racer->turn < 0.0f || (D_800DF6E8 < 0.0 && BUTTON(bike.brake) && D_800DDEBC > 0)) {
-            BLEND(4.0, DT, DT * 2.0, 3.5f, 4.0f)
-        } else if (D_800DDEC0 > 0.0) {
-            D_800DDEC0 -= DT;
-            BLEND(3.0, DT * 6.0, DT * 6.0, 3.5f, 3.0f)
-        } else if (racer->pose.angles[2] < -5.0 || D_800DDEC4 < -0.1) {
-            BLEND(1.0, DT * 4.0, DT * 4.0, 1.5f, 1.0f)
-        } else if (racer->pose.angles[2] > 5.0 || D_800DDEC4 > 0.1) {
-            BLEND(2.0, DT * 4.0, DT * 4.0, 1.5f, 2.0f)
-        } else if (D_800DF6E8 < 0.0 && BUTTON(bike.brake)) {
-            BLEND(3.0, DT * 4.0, DT * 4.0, 3.5f, 3.0f)
+        } else if (bike->forwardSpeed < 0.0f || (gCutsceneTime < 0.0 && BUTTON(bike.brake) && gBikeBrakeDelay > 0)) {
+            BLEND(4.0, gFrameSeconds, gFrameSeconds * 2.0, 3.5f, 4.0f)
+        } else if (gBikeImpactTime > 0.0) {
+            gBikeImpactTime -= gFrameSeconds;
+            BLEND(3.0, gFrameSeconds * 6.0, gFrameSeconds * 6.0, 3.5f, 3.0f)
+        } else if (bike->pose.angles[2] < -5.0 || gBikeKick < -0.1) {
+            BLEND(1.0, gFrameSeconds * 4.0, gFrameSeconds * 4.0, 1.5f, 1.0f)
+        } else if (bike->pose.angles[2] > 5.0 || gBikeKick > 0.1) {
+            BLEND(2.0, gFrameSeconds * 4.0, gFrameSeconds * 4.0, 1.5f, 2.0f)
+        } else if (gCutsceneTime < 0.0 && BUTTON(bike.brake)) {
+            BLEND(3.0, gFrameSeconds * 4.0, gFrameSeconds * 4.0, 3.5f, 3.0f)
         } else {
-            FADE(DT * 2.0);
+            FADE(gFrameSeconds * 2.0);
         }
         /* guess: the clip and the headings below share a local */
-        yaw = (D_800DDEDC - D_800DDED8) * D_800DDEE0 + D_800DDED8;
-        if (BIKE(racer)->motion.current) {
-            func_80018904(&BIKE(racer)->motion, KIND_BIKE, 4, yaw, 0.0f, 0.0001f);
-            BIKE(racer)->motion.state = MOTION_PLAY;
-            func_800186B0(&BIKE(racer)->motion);
+        yaw = (gBikeClipTargetTime - gBikeClipStartTime) * gBikeClipBlend + gBikeClipStartTime;
+        if (bike->motion.current) {
+            motionPlay(&bike->motion, 'Bike', START_NOW_AGAIN, yaw, 0.0f, 0.0001f);
+            bike->motion.state = MOTION_PLAY;
+            motionUpdate(&bike->motion);
         }
 
-        /* Dust at low speed on a slope */
-        if (racer->speed > 0.003 && racer->speed < steeringSpeed) {
-            slope = racer->matrix[2][2] * 0.9;
+        /* Dust at low speed, thicker on a slope */
+        if (bike->speed > 0.003 && bike->speed < kickAndDustThreshold) {
+            slope = bike->matrix[2][2] * 0.9;
             if (slope < 0.95 && RANDOM() > 0.5) {
                 dust = (1.0 - slope) * 1.5;
                 if (dust > 0.6) {
@@ -1287,21 +1221,23 @@ void func_8002B818(Racer *racer)
                 if (dust < 0.15) {
                     dust = 0.15f;
                 }
-                func_80064A60(racer->matrix[3], racer->matrix[1], 0, 1.2f, RANDOM() * 2.0, 0xB7, 0x8E, 0x46,
-                              255.0f * dust, 1);
+                particleAddColored(bike->matrix[3], bike->matrix[1], PARTICLE_KIND_PUFF, 1.2f, RANDOM() * 2.0, 0xB7,
+                                   0x8E, 0x46,
+                                   255.0f * dust, 1);
             }
         }
 
-        mat4GetRow3(racer->matrix, 0, D_8018D280);
-        D_8018D280[2] = 0.0f;
-        GROUND_AT(point, racer->pose.position, up, forward);
-        if (point[2] == -10000.0f) {
-            COPY3(point, racer->pose.position);
+        mat4GetRowVec3(bike->matrix, 0, gBikeScratch);
+        gBikeScratch[2] = 0.0f;
+        GROUND_AT(point, bike->pose.position, up, forward);
+        if (point[2] == NO_GROUND) {    /* always: the race has areas and no terrain */
+            COPY3(point, bike->pose.position);
             SET3(up, 0.0, 0.0, 1.0);
             SET3(forward, 0.0, 1.0, 0.0);
-            racer->area = func_8000C7F8(racer->area, point);
-            if (racer->area->id != 0 && racer->state != RACER_GONE && racer->state != RACER_CRASHES) {
-                if (racer->area->id == 0x3F && racer->pose.position[2] < crashHeight) {
+            bike->area = areaPutOnFloorQuietly(bike->area, point);
+            /* Three places near the ground where the bike of the player crashes, two of them round. */
+            if (bike->area->id != 0 && bike->state != BIKE_GONE && bike->state != BIKE_CRASHES) {
+                if (bike->area->id == 0x3F && bike->pose.position[2] < crashHeight) {
                     delta[0] = -(point[0] - 1300.0f);
                     delta[1] = -(point[1] - -200.0f);
                     delta[2] = 0.0f;
@@ -1309,11 +1245,11 @@ void func_8002B818(Racer *racer)
                     delta[1] -= 9.2;
                     if (LENGTH_SQUARED(delta) < crashRadiusSquared) {
                         pitch = RANDOM_RANGE(0.4, 0.6);
-                        func_800072C0(0x2C, 4, pitch * 0.25, 32700, 0);
-                        func_800292D8(racer, RACER_CRASHES);
+                        soundPlay(SOUND_DIANOGA, 4, pitch * 0.25, 32700, 0);
+                        bikeSetState(bike, BIKE_CRASHES);
                     }
                 }
-                if (racer->area->id == 0x41 && racer->pose.position[2] < crashHeight) {
+                if (bike->area->id == 0x41 && bike->pose.position[2] < crashHeight) {
                     delta[1] = point[0] - 1400.0f;
                     delta[0] = -(point[1] - -300.0f);
                     delta[2] = 0.0f;
@@ -1321,379 +1257,390 @@ void func_8002B818(Racer *racer)
                     delta[1] -= 9.2;
                     if (LENGTH_SQUARED(delta) < crashRadiusSquared) {
                         pitch = RANDOM_RANGE(0.4, 0.6);
-                        func_800072C0(0x2C, 4, pitch * 0.25, 32700, 0);
-                        func_800292D8(racer, RACER_CRASHES);
+                        soundPlay(SOUND_DIANOGA, 4, pitch * 0.25, 32700, 0);
+                        bikeSetState(bike, BIKE_CRASHES);
                     }
                 }
-                if (racer->area->id == 0x5E && racer->pose.position[2] < 9.5f) {
+                if (bike->area->id == 0x5E && bike->pose.position[2] < 9.5f) {
                     delta[1] = point[0] - 1700.0f;
                     delta[0] = -(point[1] - -100.0f);
                     delta[2] = 0.0f;
                     if (delta[0] < 15.0f && delta[0] > -15.0f) {
-                        func_800292D8(racer, RACER_CRASHES);
+                        bikeSetState(bike, BIKE_CRASHES);
                     }
                 }
             }
 
-            /* Size of the two wheels */
-            oldFront = D_800DE0B4;
-            oldRear = D_800DE0B8;
-            if (D_800DF6E8 < 0.0 && BUTTON(bike.accelerate) && D_800DE0BC < racer->turn) {
-                if (D_800DE0B4 < maxFront) {
-                    D_800DE0B4 += DT * 2.0;
+            /* Front and rear hover heights (half the ground push-out radii) */
+            oldFront = gBikeFrontHover;
+            oldRear = gBikeRearHover;
+            if (gCutsceneTime < 0.0 && BUTTON(bike.accelerate) && gBikeLastSpeed < bike->forwardSpeed) {
+                if (gBikeFrontHover < maxFront) {
+                    gBikeFrontHover += gFrameSeconds * 2.0;
                 }
-                if (D_800DE0BC < 0.01 && racer->turn > 0.01) {
-                    func_800072C0(0x7F, 6, RANDOM_RANGE(0.8, 1.0) * 0.25, 28000, 0);
+                if (gBikeLastSpeed < 0.01 && bike->forwardSpeed > 0.01) {
+                    soundPlay(SOUND_BIKE_STARTS, 6, RANDOM_RANGE(0.8, 1.0) * 0.25, 28000, 0);
                 }
-            } else if (D_800DE0B4 > 1.0) {
-                D_800DE0B4 = 1.0f;
+            } else if (gBikeFrontHover > 1.0) {
+                gBikeFrontHover = 1.0f;
             }
-            D_800DE0BC = racer->turn;
-            WOBBLE_WHEELS(D_800DE0B4, D_800DE0B8, wobbleSin, wobbleCos);
+            gBikeLastSpeed = bike->forwardSpeed;
+            WOBBLE_HOVER(gBikeFrontHover, gBikeRearHover, wobbleSin, wobbleCos);
+
+            /* At speed the player can pull the nose up or push it down. */
             lean = 0.0f;
-            if (racer->speed > 0.06) {
-                if (D_800DF6E8 < 0.0 && BUTTON(back)) {
+            if (bike->speed > 0.06) {
+                if (gCutsceneTime < 0.0 && BUTTON(back)) {
                     lean += -0.8;
-                } else if (D_800DF6E8 < 0.0 && BUTTON(forward)) {
+                } else if (gCutsceneTime < 0.0 && BUTTON(forward)) {
                     lean += 0.8;
                 } else {
-                    lean += STICK_Y / stickScale;
+                    lean += RAW_STICK_Y / stickScale;
                 }
             }
             lean += 0.05;
-            D_800DE0B4 += -0.5 * lean;
-            if (BUTTON(back) || STICK_Y / stickScale < 0 || D_800DE0B4 <= 0.55) {
-                D_800DE0B8 += -0.2 * lean;
-            }
-            if (D_800DE0B4 > minWheel) {
-                D_800DE0B4 -= settleRate * DT;
-            }
-            if (D_800DE0B8 > minWheel) {
-                D_800DE0B8 -= settleRate * DT;
-            }
-            if (D_800DE0B4 < minWheel) {
-                D_800DE0B4 = 0.5f;
-            }
-            if (D_800DE0B8 < minWheel) {
-                D_800DE0B8 = 0.5f;
-            }
-            if (D_800DE0B4 > maxFront) {
-                D_800DE0B4 = 1.5f;
-            }
-            if (D_800DE0B8 > 1.0) {
-                D_800DE0B8 = 1.0f;
-            }
-            if (D_800DDF08 > 0.1) {
-                D_800DE0B4 = 0.5f;
-            }
-            D_800DE0B4 = (D_800DE0B4 + oldFront) * 0.5;
-            D_800DE0B8 = (D_800DE0B8 + oldRear) * 0.5;
-            if (D_800DF6E8 >= 0.0) {
-                D_800DE0B4 = 0.5f;
-                D_800DE0B8 = 0.5f;
+            gBikeFrontHover += -0.5 * lean;
+            if (BUTTON(back) || RAW_STICK_Y / stickScale < 0 || gBikeFrontHover <= 0.55) {
+                gBikeRearHover += -0.2 * lean;
             }
 
-            /* Both wheels fall */
-            BIKE_POINTS(after, racer);
-            frontRadius = D_800DE0B4 * 2.0;
-            rearRadius = D_800DE0B8 * 2.0;
-            gravity = 8.0 * DT * 1.2;
-            D_800DE0C0[2] -= gravity;
-            D_800DE0CC[2] -= gravity;
-            after[0][2] += DT * D_800DE0C0[2];
-            after[2][2] += DT * D_800DE0CC[2];
+            /* By itself the bike sinks back to its lowest height over the ground. */
+            if (gBikeFrontHover > minHover) {
+                gBikeFrontHover -= settleRate * gFrameSeconds;
+            }
+            if (gBikeRearHover > minHover) {
+                gBikeRearHover -= settleRate * gFrameSeconds;
+            }
+            if (gBikeFrontHover < minHover) {
+                gBikeFrontHover = 0.5f;
+            }
+            if (gBikeRearHover < minHover) {
+                gBikeRearHover = 0.5f;
+            }
+            if (gBikeFrontHover > maxFront) {
+                gBikeFrontHover = 1.5f;
+            }
+            if (gBikeRearHover > 1.0) {
+                gBikeRearHover = 1.0f;
+            }
+            if (gBikeAirTime > 0.1) {
+                gBikeFrontHover = 0.5f;
+            }
+            gBikeFrontHover = (gBikeFrontHover + oldFront) * 0.5;
+            gBikeRearHover = (gBikeRearHover + oldRear) * 0.5;
+            if (gCutsceneTime >= 0.0) {
+                gBikeFrontHover = 0.5f;
+                gBikeRearHover = 0.5f;
+            }
+
+            /* Apply gravity to front and rear points */
+            BIKE_POINTS(after, bike);
+            frontRadius = gBikeFrontHover * 2.0;
+            rearRadius = gBikeRearHover * 2.0;
+            gravity = 8.0 * gFrameSeconds * 1.2;
+            gBikeFrontVelocity[2] -= gravity;
+            gBikeRearVelocity[2] -= gravity;
+            after[0][2] += gFrameSeconds * gBikeFrontVelocity[2];
+            after[2][2] += gFrameSeconds * gBikeRearVelocity[2];
             if (after[0][2] < minHeight) {
                 after[0][2] = 1.0f;
-                D_800DE0C0[2] = 0.0f;
+                gBikeFrontVelocity[2] = 0.0f;
             }
             if (after[2][2] < minHeight) {
                 after[2][2] = 1.0f;
-                D_800DE0CC[2] = 0.0f;
+                gBikeRearVelocity[2] = 0.0f;
             }
 
-            /* The other bikes */
-            impactBank = &D_800DDEC8;
-            for (i = 1; i < D_80113EF8.count; i++) {
-                other = (Racer *)((char *)D_80113F20 + i * sizeof(Racer));
-                if (other->state != RACER_CRASHES && other->state != RACER_GONE) {
-                    /* Seven pairs of points: 0 is the front of a bike, 1 its middle and 2 its rear */
+            /* Collisions with gang bikes, seven pairs of points: 0 front, 1 middle, 2 rear. If all four pairs of ends
+             * touch (our end, then theirs), both bikes crash. */
+            impactBank = &gBikeImpactBank;
+            for (i = 1; i < gBikeList.count; i++) {
+                other = (Bike *)((char *)gBikes + i * sizeof(Bike));
+                if (other->state != BIKE_CRASHES && other->state != BIKE_GONE) {
                     BIKE_POINTS(theirs, other);
-                    crashMe = crashOther = hitFront = hitFrontRear = hitRearFront = hitRearRear = 0;
+                    crashMe = crashOther = hitFrontToRear = hitRearToFront = hitFrontToFront = hitRearToRear = 0;
                     limit = radius * radius;
-                    DIFFERENCE(D_8018D280, theirs[1], after[1]);
-                    distance = LENGTH_SQUARED(D_8018D280);
+
+                    /* A bump pushes the player away and rocks the other bike. Repeated bumps can make it spin out. */
+                    SUBTRACT3(gBikeScratch, theirs[1], after[1]);
+                    distance = LENGTH_SQUARED(gBikeScratch);
                     if (distance < limit) {
                         if (distance != 0.0) {
                             soft = 0.9f;
-                            func_800072C0(0x54, 6, RANDOM_RANGE(0.25, 1.0) * 0.25, 25000, 0);
-                            CRASH_SOUND;
-                            func_800072C0(6, 6, RANDOM_RANGE(0.5, 4.0), 25000, 1);
+                            soundPlay(SOUND_CRASH, 6, RANDOM_RANGE(0.25, 1.0) * 0.25, 25000, 0);
+                            SCREAM_SOMETIMES;
+                            soundPlay(SOUND_ATST, 6, RANDOM_RANGE(0.5, 4.0), 25000, 1);
                             distance = sqrtf(distance);
-                            D_8018D280[2] = 0.0f;
-                            vec3Normalize(D_8018D280);
+                            gBikeScratch[2] = 0.0f;
+                            vec3Normalize(gBikeScratch);
                             push = -(radius - distance);
-                            MOVE_ALONG(after[0], D_8018D280, push);
-                            MOVE_ALONG(after[2], D_8018D280, push);
-                            CHOOSE_STEER;
+                            ADD_SCALED3(after[0], after[0], push, gBikeScratch);
+                            ADD_SCALED3(after[2], after[2], push, gBikeScratch);
+                            CHOOSE_IMPACT_SCALE;
                             if (soft > 0.0) {
-                                vec3Cross(cross, D_8018D280, racer->matrix[1]);
+                                vec3Cross(cross, gBikeScratch, bike->matrix[1]);
                                 *impactBank = -cross[2] * 0.9f;
                             }
-                            if (steer > 0.0) {
-                                vec3Cross(cross, D_8018D280, other->matrix[1]);
-                                BIKE(other)->sway = cross[2] * (steer * 8.0 * DT);
-                                COUNT_BUMPS;
+                            if (impactScale > 0.0) {
+                                vec3Cross(cross, gBikeScratch, other->matrix[1]);
+                                other->sway = cross[2] * (impactScale * 8.0 * gFrameSeconds);
+                                ADD_BUMP_TIME;
                             }
                         }
                     }
-                    DIFFERENCE(D_8018D280, theirs[1], after[0]);
-                    distance = LENGTH_SQUARED(D_8018D280);
+                    SUBTRACT3(gBikeScratch, theirs[1], after[0]);
+                    distance = LENGTH_SQUARED(gBikeScratch);
                     if (distance < limit) {
                         if (distance != 0.0) {
                             soft = 0.9f;
-                            func_800072C0(0x54, 6, RANDOM_RANGE(0.25, 1.0) * 0.25, 25000, 0);
-                            CRASH_SOUND;
-                            func_800072C0(6, 6, RANDOM_RANGE(0.5, 4.0), 25000, 1);
+                            soundPlay(SOUND_CRASH, 6, RANDOM_RANGE(0.25, 1.0) * 0.25, 25000, 0);
+                            SCREAM_SOMETIMES;
+                            soundPlay(SOUND_ATST, 6, RANDOM_RANGE(0.5, 4.0), 25000, 1);
                             distance = sqrtf(distance);
-                            D_8018D280[2] = 0.0f;
-                            vec3Normalize(D_8018D280);
+                            gBikeScratch[2] = 0.0f;
+                            vec3Normalize(gBikeScratch);
                             push = -(radius - distance);
-                            MOVE_ALONG(after[0], D_8018D280, push);
-                            MOVE_ALONG(after[2], D_8018D280, push);
-                            CHOOSE_STEER;
+                            ADD_SCALED3(after[0], after[0], push, gBikeScratch);
+                            ADD_SCALED3(after[2], after[2], push, gBikeScratch);
+                            CHOOSE_IMPACT_SCALE;
                             if (soft > 0.0) {
-                                vec3Cross(cross, D_8018D280, racer->matrix[1]);
+                                vec3Cross(cross, gBikeScratch, bike->matrix[1]);
                                 *impactBank = -cross[2] * 0.9f;
                             }
-                            if (steer > 0.0) {
-                                vec3Cross(cross, D_8018D280, other->matrix[1]);
-                                BIKE(other)->sway = cross[2] * (steer * 8.0 * DT);
-                                COUNT_BUMPS;
+                            if (impactScale > 0.0) {
+                                vec3Cross(cross, gBikeScratch, other->matrix[1]);
+                                other->sway = cross[2] * (impactScale * 8.0 * gFrameSeconds);
+                                ADD_BUMP_TIME;
                             }
                         }
                     }
-                    DIFFERENCE(D_8018D280, theirs[1], after[2]);
-                    distance = LENGTH_SQUARED(D_8018D280);
+                    SUBTRACT3(gBikeScratch, theirs[1], after[2]);
+                    distance = LENGTH_SQUARED(gBikeScratch);
                     if (distance < limit) {
                         if (distance != 0.0) {
                             soft = 0.9f;
-                            func_800072C0(0x54, 6, RANDOM_RANGE(0.25, 1.0) * 0.25, 25000, 0);
-                            CRASH_SOUND;
-                            func_800072C0(6, 6, RANDOM_RANGE(0.5, 4.0), 25000, 1);
+                            soundPlay(SOUND_CRASH, 6, RANDOM_RANGE(0.25, 1.0) * 0.25, 25000, 0);
+                            SCREAM_SOMETIMES;
+                            soundPlay(SOUND_ATST, 6, RANDOM_RANGE(0.5, 4.0), 25000, 1);
                             distance = sqrtf(distance);
-                            D_8018D280[2] = 0.0f;
-                            vec3Normalize(D_8018D280);
+                            gBikeScratch[2] = 0.0f;
+                            vec3Normalize(gBikeScratch);
                             push = -(radius - distance);
-                            MOVE_ALONG(after[0], D_8018D280, push);
-                            MOVE_ALONG(after[2], D_8018D280, push);
-                            CHOOSE_STEER;
+                            ADD_SCALED3(after[0], after[0], push, gBikeScratch);
+                            ADD_SCALED3(after[2], after[2], push, gBikeScratch);
+                            CHOOSE_IMPACT_SCALE;
                             if (soft > 0.0) {
-                                vec3Cross(cross, D_8018D280, racer->matrix[1]);
+                                vec3Cross(cross, gBikeScratch, bike->matrix[1]);
                                 *impactBank = -cross[2] * 0.9f;
                             }
-                            if (steer > 0.0) {
-                                vec3Cross(cross, D_8018D280, other->matrix[1]);
-                                BIKE(other)->sway = cross[2] * (steer * 8.0 * DT);
-                                COUNT_BUMPS;
+                            if (impactScale > 0.0) {
+                                vec3Cross(cross, gBikeScratch, other->matrix[1]);
+                                other->sway = cross[2] * (impactScale * 8.0 * gFrameSeconds);
+                                ADD_BUMP_TIME;
                             }
                         }
                     }
-                    DIFFERENCE(D_8018D280, theirs[2], after[0]);
-                    distance = LENGTH_SQUARED(D_8018D280);
+                    /* Hits on the other bike's tail make it wobble without counting toward a spinout. */
+                    SUBTRACT3(gBikeScratch, theirs[2], after[0]);
+                    distance = LENGTH_SQUARED(gBikeScratch);
                     if (distance < limit) {
                         if (distance != 0.0) {
                             soft = 0.9f;
-                            steer = 0.8f;
-                            func_800072C0(0x54, 6, RANDOM_RANGE(0.25, 1.0) * 0.25, 25000, 0);
-                            func_800072C0(6, 6, RANDOM_RANGE(0.5, 4.0), 25000, 1);
-                            hitFront = 1;
+                            impactScale = 0.8f;
+                            soundPlay(SOUND_CRASH, 6, RANDOM_RANGE(0.25, 1.0) * 0.25, 25000, 0);
+                            soundPlay(SOUND_ATST, 6, RANDOM_RANGE(0.5, 4.0), 25000, 1);
+                            hitFrontToRear = 1;
                             distance = sqrtf(distance);
-                            D_8018D280[2] = 0.0f;
-                            vec3Normalize(D_8018D280);
+                            gBikeScratch[2] = 0.0f;
+                            vec3Normalize(gBikeScratch);
                             push = -(radius - distance);
-                            MOVE_ALONG(after[0], D_8018D280, push);
-                            MOVE_ALONG(after[2], D_8018D280, push);
+                            ADD_SCALED3(after[0], after[0], push, gBikeScratch);
+                            ADD_SCALED3(after[2], after[2], push, gBikeScratch);
                             if (soft > 0.0) {
-                                vec3Cross(cross, D_8018D280, racer->matrix[1]);
+                                vec3Cross(cross, gBikeScratch, bike->matrix[1]);
                                 *impactBank = -cross[2] * 0.9f;
                             }
-                            if (steer > 0.0) {
-                                vec3Cross(cross, D_8018D280, other->matrix[1]);
-                                BIKE(other)->wobble = cross[2] * (steer * 8.0 * DT);
+                            if (impactScale > 0.0) {
+                                vec3Cross(cross, gBikeScratch, other->matrix[1]);
+                                other->wobble = cross[2] * (impactScale * 8.0 * gFrameSeconds);
                             }
                         }
                     }
-                    DIFFERENCE(D_8018D280, theirs[0], after[2]);
-                    distance = LENGTH_SQUARED(D_8018D280);
+                    SUBTRACT3(gBikeScratch, theirs[0], after[2]);
+                    distance = LENGTH_SQUARED(gBikeScratch);
                     if (distance < limit) {
                         if (distance != 0.0) {
                             soft = 0.9f;
-                            func_800072C0(0x54, 6, RANDOM_RANGE(0.25, 1.0) * 0.25, 25000, 0);
-                            func_800072C0(6, 6, RANDOM_RANGE(0.5, 4.0), 25000, 1);
-                            hitFrontRear = 1;
+                            soundPlay(SOUND_CRASH, 6, RANDOM_RANGE(0.25, 1.0) * 0.25, 25000, 0);
+                            soundPlay(SOUND_ATST, 6, RANDOM_RANGE(0.5, 4.0), 25000, 1);
+                            hitRearToFront = 1;
                             distance = sqrtf(distance);
-                            D_8018D280[2] = 0.0f;
-                            vec3Normalize(D_8018D280);
+                            gBikeScratch[2] = 0.0f;
+                            vec3Normalize(gBikeScratch);
                             push = -(radius - distance);
-                            MOVE_ALONG(after[0], D_8018D280, push);
-                            MOVE_ALONG(after[2], D_8018D280, push);
-                            CHOOSE_STEER;
+                            ADD_SCALED3(after[0], after[0], push, gBikeScratch);
+                            ADD_SCALED3(after[2], after[2], push, gBikeScratch);
+                            CHOOSE_IMPACT_SCALE;
                             if (soft > 0.0) {
-                                vec3Cross(cross, D_8018D280, racer->matrix[1]);
+                                vec3Cross(cross, gBikeScratch, bike->matrix[1]);
                                 *impactBank = -cross[2] * 0.9f;
                             }
-                            if (steer > 0.0) {
-                                vec3Cross(cross, D_8018D280, other->matrix[1]);
-                                BIKE(other)->sway = cross[2] * (steer * 8.0 * DT);
-                                COUNT_BUMPS;
+                            if (impactScale > 0.0) {
+                                vec3Cross(cross, gBikeScratch, other->matrix[1]);
+                                other->sway = cross[2] * (impactScale * 8.0 * gFrameSeconds);
+                                ADD_BUMP_TIME;
                             }
                         }
                     }
-                    DIFFERENCE(D_8018D280, theirs[0], after[0]);
-                    distance = LENGTH_SQUARED(D_8018D280);
+                    SUBTRACT3(gBikeScratch, theirs[0], after[0]);
+                    distance = LENGTH_SQUARED(gBikeScratch);
                     if (distance < limit) {
                         if (distance != 0.0) {
                             soft = 0.9f;
-                            func_800072C0(0x54, 6, RANDOM_RANGE(0.25, 1.0) * 0.25, 25000, 0);
-                            func_800072C0(6, 6, RANDOM_RANGE(0.5, 4.0), 25000, 1);
-                            hitRearFront = 1;
+                            soundPlay(SOUND_CRASH, 6, RANDOM_RANGE(0.25, 1.0) * 0.25, 25000, 0);
+                            soundPlay(SOUND_ATST, 6, RANDOM_RANGE(0.5, 4.0), 25000, 1);
+                            hitFrontToFront = 1;
                             distance = sqrtf(distance);
-                            D_8018D280[2] = 0.0f;
-                            vec3Normalize(D_8018D280);
+                            gBikeScratch[2] = 0.0f;
+                            vec3Normalize(gBikeScratch);
                             push = -(radius - distance);
-                            MOVE_ALONG(after[0], D_8018D280, push);
-                            MOVE_ALONG(after[2], D_8018D280, push);
-                            CHOOSE_STEER;
+                            ADD_SCALED3(after[0], after[0], push, gBikeScratch);
+                            ADD_SCALED3(after[2], after[2], push, gBikeScratch);
+                            CHOOSE_IMPACT_SCALE;
                             if (soft > 0.0) {
-                                vec3Cross(cross, D_8018D280, racer->matrix[1]);
+                                vec3Cross(cross, gBikeScratch, bike->matrix[1]);
                                 *impactBank = -cross[2] * 0.9f;
                             }
-                            if (steer > 0.0) {
-                                vec3Cross(cross, D_8018D280, other->matrix[1]);
-                                BIKE(other)->sway = cross[2] * (steer * 8.0 * DT);
-                                COUNT_BUMPS;
+                            if (impactScale > 0.0) {
+                                vec3Cross(cross, gBikeScratch, other->matrix[1]);
+                                other->sway = cross[2] * (impactScale * 8.0 * gFrameSeconds);
+                                ADD_BUMP_TIME;
                             }
                         }
                     }
-                    DIFFERENCE(D_8018D280, theirs[2], after[2]);
-                    distance = LENGTH_SQUARED(D_8018D280);
+                    SUBTRACT3(gBikeScratch, theirs[2], after[2]);
+                    distance = LENGTH_SQUARED(gBikeScratch);
                     if (distance < limit) {
                         if (distance != 0.0) {
                             soft = 0.9f;
-                            func_800072C0(0x54, 6, RANDOM_RANGE(0.25, 1.0) * 0.25, 25000, 0);
-                            func_800072C0(6, 6, RANDOM_RANGE(0.5, 4.0), 25000, 1);
-                            hitRearRear = 1;
+                            soundPlay(SOUND_CRASH, 6, RANDOM_RANGE(0.25, 1.0) * 0.25, 25000, 0);
+                            soundPlay(SOUND_ATST, 6, RANDOM_RANGE(0.5, 4.0), 25000, 1);
+                            hitRearToRear = 1;
                             distance = sqrtf(distance);
-                            D_8018D280[2] = 0.0f;
-                            vec3Normalize(D_8018D280);
+                            gBikeScratch[2] = 0.0f;
+                            vec3Normalize(gBikeScratch);
                             push = -(radius - distance);
-                            MOVE_ALONG(after[0], D_8018D280, push);
-                            MOVE_ALONG(after[2], D_8018D280, push);
-                            CHOOSE_STEER;
-                            CHOOSE_STEER;   /* the original does this twice */
+                            ADD_SCALED3(after[0], after[0], push, gBikeScratch);
+                            ADD_SCALED3(after[2], after[2], push, gBikeScratch);
+                            CHOOSE_IMPACT_SCALE;
+                            CHOOSE_IMPACT_SCALE;    /* the original does this twice */
                             if (soft > 0.0) {
-                                vec3Cross(cross, D_8018D280, racer->matrix[1]);
+                                vec3Cross(cross, gBikeScratch, bike->matrix[1]);
                                 *impactBank = -cross[2] * 0.9f;
                             }
-                            if (steer > 0.0) {
-                                vec3Cross(cross, D_8018D280, other->matrix[1]);
-                                BIKE(other)->wobble = cross[2] * (steer * 8.0 * DT);
+                            if (impactScale > 0.0) {
+                                vec3Cross(cross, gBikeScratch, other->matrix[1]);
+                                other->wobble = cross[2] * (impactScale * 8.0 * gFrameSeconds);
                             }
                         }
                     }
-                    if (hitFront && hitFrontRear && hitRearFront && hitRearRear) {
+                    if (hitFrontToRear && hitRearToFront && hitFrontToFront && hitRearToRear) {
                         crashMe = 1;
                         crashOther = 1;
                     }
                     if (crashMe) {
-                        func_800292D8(racer, RACER_CRASHES);
+                        bikeSetState(bike, BIKE_CRASHES);
                     }
                     if (crashOther) {
-                        func_800292D8(other, RACER_CRASHES);
+                        bikeSetState(other, BIKE_CRASHES);
                     }
                 }
             }
 
-            /* Steering moves both wheels to the side */
-            mat4GetRow3(racer->matrix, 0, D_8018D280);
-            D_8018D280[2] = 0.0f;
-            MOVE_POINT(after[0], after[0], D_800DDEC4 * sideSpeed);
-            MOVE_POINT(after[2], after[2], D_800DDEC4 * sideSpeed);
+            /* Sideways kick moves both ends to the side, then push out of walls and ground */
+            mat4GetRowVec3(bike->matrix, 0, gBikeScratch);
+            gBikeScratch[2] = 0.0f;
+            MOVE_POINT(after[0], after[0], gBikeKick * sideSpeed);
+            MOVE_POINT(after[2], after[2], gBikeKick * sideSpeed);
             COPY3(before[0], after[0]);
             COPY3(before[2], after[2]);
-            func_8000D200(racer->area, after[0], frontRadius, 0.0f, 0, racer);
-            if (racer->speed > 0.0) {
-                func_8000D200(racer->area, after[0], frontRadius, 0.0f, 0, racer);
+            areaPushOutNearby(bike->area, after[0], frontRadius, 0.0f, 0, bike);
+            if (bike->speed > 0.0) {
+                areaPushOutNearby(bike->area, after[0], frontRadius, 0.0f, 0, bike);
             }
-            func_8000D200(racer->area, after[2], rearRadius, 0.0f, 0, racer);
-            if (racer->speed < 0.0) {
-                func_8000D200(racer->area, after[2], rearRadius, 0.0f, 0, racer);
+            areaPushOutNearby(bike->area, after[2], rearRadius, 0.0f, 0, bike);
+            if (bike->speed < 0.0) {
+                areaPushOutNearby(bike->area, after[2], rearRadius, 0.0f, 0, bike);
             }
             frontMoved = vec3DistanceSquared(after[0], before[0]) > minPushSquared ? 1 : 0;
             rearMoved = vec3DistanceSquared(after[2], before[2]) > minPushSquared ? 1 : 0;
+
+            /* Use the vertical part of each push to tell wall hits from ground contact. */
             if (frontMoved || rearMoved) {
-                D_800DDF08 = 0.0f;
-                DIFFERENCE(D_8018D280, after[0], before[0]);
-                vec3Normalize(D_8018D280);
-                climb = DOT(D_8018D280, row);
-                if (frontMoved && ABS(D_8018D280[2]) < wallLimit) {
+                gBikeAirTime = 0.0f;
+                SUBTRACT3(gBikeScratch, after[0], before[0]);
+                vec3Normalize(gBikeScratch);
+                climb = DOT(gBikeScratch, row);
+                if (frontMoved && ABS(gBikeScratch[2]) < wallLimit) {
                     frontHit = 1;
-                    D_8018D280[2] = 0.0f;
+                    gBikeScratch[2] = 0.0f;
                     after[0][2] = before[0][2];
                 }
-                DIFFERENCE(D_8018D280, after[2], before[2]);
-                vec3Normalize(D_8018D280);
-                if (climb < -DOT(D_8018D280, row)) {
-                    climb = -DOT(D_8018D280, row);
+                SUBTRACT3(gBikeScratch, after[2], before[2]);
+                vec3Normalize(gBikeScratch);
+                if (climb < -DOT(gBikeScratch, row)) {
+                    climb = -DOT(gBikeScratch, row);
                 }
                 /* guess: the original takes the absolute value of the comparison, see 0x8002F5DC */
-                if (rearMoved && IABS(D_8018D280[2] < wallLimit)) {
+                if (rearMoved && IABS(gBikeScratch[2] < wallLimit)) {
                     rearHit = 1;
-                    D_8018D280[2] = 0.0f;
+                    gBikeScratch[2] = 0.0f;
                     after[2][2] = before[2][2];
                 }
             } else {
-                D_800DDF08 += DT;
+                gBikeAirTime += gFrameSeconds;
             }
 
-            /* Walls between the wheels and their last places */
+            /* Check walls between front/rear points and their previous places, and between the two ends */
             ENABLE_BACK_FACES();
-            if (func_80065DF0(after[0], points[0], racer->area, &hitActor, &hitArea, 0.0f, 0) > 0.0) {
+            if (lineTrace(after[0], points[0], bike->area, &hitActor, &hitArea, 0.0f, 0) > 0.0) {
                 COPY3(after[0], points[0]);
                 COPY3(after[2], points[2]);
                 climb = -1.0f;
                 frontHit = 1;
             }
-            if (func_80065DF0(after[2], points[2], racer->area, &hitActor, &hitArea, 0.0f, 0) > 0.0) {
+            if (lineTrace(after[2], points[2], bike->area, &hitActor, &hitArea, 0.0f, 0) > 0.0) {
                 COPY3(after[0], points[0]);
                 COPY3(after[2], points[2]);
                 climb = -1.0f;
                 rearHit = 1;
             }
+
+            /* With a wall between nose and tail the bike is put back. After 30 seconds of that it crashes. */
             vec3Copy(low, after[0]);
             vec3Copy(high, after[2]);
             ENABLE_BACK_FACES();
             low[2] -= frontRadius * 0.5;
             high[2] -= rearRadius * 0.5;
-            wallDistance = func_80065DF0(low, high, racer->area, &hitActor, &hitArea, 0.0f, 0);
-            D_800D1180 = 0;
+            wallDistance = lineTrace(low, high, bike->area, &hitActor, &hitArea, 0.0f, 0);
+            gRaysHitBacks = 0;
             if (wallDistance > 0.0) {
                 /* Clear the ray flag again after handling a possible crash (0x8002F94C). */
-                backFaces = &D_800D1180;
-                D_800DDECC += DT;
-                if (D_800DDECC >= stallTime) {
-                    func_800072C0(6, 6, RANDOM_RANGE(0.5, 4.0), 25000, 1);
-                    func_800072C0(0x54, 6, RANDOM_RANGE(0.25, 1.0) * 0.25, 25000, 0);
-                    D_800DDEAC = -climb;
+                backFaces = &gRaysHitBacks;
+                gBikeStallTime += gFrameSeconds;
+                if (gBikeStallTime >= stallTime) {
+                    soundPlay(SOUND_ATST, 6, RANDOM_RANGE(0.5, 4.0), 25000, 1);
+                    soundPlay(SOUND_CRASH, 6, RANDOM_RANGE(0.25, 1.0) * 0.25, 25000, 0);
+                    gBikeCrashFlash = -climb;
                     crashed = 1;
-                    func_800292D8(racer, RACER_CRASHES);
+                    bikeSetState(bike, BIKE_CRASHES);
                 }
-                racer->speed += DT * 0.01 * -racer->pose.angles[1];
+                bike->speed += gFrameSeconds * 0.01 * -bike->pose.angles[1];
                 COPY3(after[0], points[0]);
                 COPY3(after[2], points[2]);
                 *backFaces = 0;
             } else {
-                D_800DDECC = 0.0f;
+                gBikeStallTime = 0.0f;
             }
 
             /* The new place and direction of the bike */
@@ -1703,53 +1650,55 @@ void func_8002B818(Racer *racer)
             after[1][0] *= 0.5;
             after[1][1] *= 0.5;
             after[1][2] *= 0.5;
-            DIFFERENCE(D_8018D280, after[0], after[2]);
-            vec3Normalize(D_8018D280);
-            yaw = atan2Degrees(-D_8018D280[0], D_8018D280[1]);
-            rise = asinDegrees(D_8018D280[2]);
+            SUBTRACT3(gBikeScratch, after[0], after[2]);
+            vec3Normalize(gBikeScratch);
+            yaw = atan2Degrees(-gBikeScratch[0], gBikeScratch[1]);
+            rise = asinDegrees(gBikeScratch[2]);
             if (rise > 60.0) {
-                if (racer->speed > 0.0) {
-                    racer->speed = 0.0f;
+                if (bike->speed > 0.0) {
+                    bike->speed = 0.0f;
                 }
                 rise = 60.0f;
             }
-            COPY3(racer->pose.position, after[1]);
-            racer->pose.angles[0] = yaw;
-            racer->pose.angles[1] = rise;
+            COPY3(bike->pose.position, after[1]);
+            bike->pose.angles[0] = yaw;
+            bike->pose.angles[1] = rise;
             saved.angles[0] = yaw;
-            saved.angles[1] = racer->pose.angles[1];
-            saved.angles[2] = racer->pose.angles[2];
+            saved.angles[1] = bike->pose.angles[1];
+            saved.angles[2] = bike->pose.angles[2];
             if (frontHit) {
-                D_800DDEB8 = 2;
+                gBikeAccelerateDelay = 2;
             }
             if (rearHit) {
-                D_800DDEBC = 2;
+                gBikeBrakeDelay = 2;
             }
+
+            /* A head-on hit stops the bike. Near top speed it can crash outside the safe areas on Medium or harder. */
             difficulty = BY_DIFFICULTY(2.0, 1.66, 1.6);
             if ((frontHit || rearHit) && -climb > 0.9) {
-                if (racer->speed > 0.015) {
-                    D_800DDEC0 = 0.5f;
+                if (bike->speed > 0.015) {
+                    gBikeImpactTime = 0.5f;
                 }
-                if (racer->area->id < 0x38 || racer->area->id >= 0x43) {
-                    func_800072C0(6, 6, RANDOM_RANGE(0.5, 4.0), 25000, 1);
-                    func_800072C0(0x54, 6, RANDOM_RANGE(0.25, 1.0) * 0.25, 25000, 0);
-                    if (racer->speed > crashSpeed * difficulty) {
-                        D_800DDEAC = -climb;
+                if (bike->area->id < 0x38 || bike->area->id >= 0x43) {
+                    soundPlay(SOUND_ATST, 6, RANDOM_RANGE(0.5, 4.0), 25000, 1);
+                    soundPlay(SOUND_CRASH, 6, RANDOM_RANGE(0.25, 1.0) * 0.25, 25000, 0);
+                    if (bike->speed > crashSpeed * difficulty) {
+                        gBikeCrashFlash = -climb;
                         crashed = 1;
-                        func_800292D8(racer, RACER_CRASHES);
+                        bikeSetState(bike, BIKE_CRASHES);
                     }
                 }
-                racer->speed = 0.0f;
+                bike->speed = 0.0f;
             }
             if (before[0][2] < after[0][2]) {
-                D_800DE0C0[2] = 0.0f;
+                gBikeFrontVelocity[2] = 0.0f;
             }
             if (before[2][2] < after[2][2]) {
-                D_800DE0CC[2] = 0.0f;
+                gBikeRearVelocity[2] = 0.0f;
             }
-            COPY3(final0, after[0]);
-            COPY3(final2, after[2]);
-            if (racer->area == 0) {
+            COPY3(finalFront, after[0]);
+            COPY3(finalRear, after[2]);
+            if (bike->area == 0) {
                 SET3(up, 0.0f, 0.0f, 1.0);
                 SET3(forward, 0.0f, 1.0, 0.0f);
                 point[2] = 0.0f;
@@ -1758,40 +1707,41 @@ void func_8002B818(Racer *racer)
 
         /* Bank */
         speed = 0.0;    /* guess: this local now holds the change of the bank */
-        bankState = racer->state;
+        bankState = bike->state;
         switch (bankState) {
-        case RACER_RIDES:
-            if (ABS(STICK_X / stickScale) > 0.2) {
-                speed = func_800BADD8(STICK_X / stickScale, 2, 1.0f, 1.0f) * 30.0f;
+        case BIKE_RIDES:
+            if (ABS(RAW_STICK_X / stickScale) > 0.2) {
+                speed = signedPower(RAW_STICK_X / stickScale, 2, 1.0f, 1.0f) * 30.0f;
             }
-            if (D_800DF6E8 < 0.0 && BUTTON(left)) {
+            if (gCutsceneTime < 0.0 && BUTTON(left)) {
                 speed = -15.0f;
             }
-            if (D_800DF6E8 < 0.0 && BUTTON(right)) {
+            if (gCutsceneTime < 0.0 && BUTTON(right)) {
                 speed = 15.0f;
             }
             break;
-        case RACER_UNK5:
+        case BIKE_UNK5:
             break;
         case 2:
             break;
         }
-        speed -= racer->pose.angles[2];
+        speed -= bike->pose.angles[2];
         speed *= 0.2f;
-        racer->pose.angles[2] += speed;
-        racer->pose.angles[0] = saved.angles[0] - racer->pose.angles[2] * 1;
-        if (D_800DF6E8 >= 0.0) {
-            racer->pose.angles[2] = 0.0f;
-            racer->pose.angles[0] = 180.0;
+        bike->pose.angles[2] += speed;
+        /* The bank turns the bike: the loop below eases the heading toward this angle. */
+        bike->pose.angles[0] = saved.angles[0] - bike->pose.angles[2] * 1;
+        if (gCutsceneTime >= 0.0) {
+            bike->pose.angles[2] = 0.0f;
+            bike->pose.angles[0] = 180.0;
         }
-        racer->pose.angles[2] += 4.0 * D_800DDEC8;
+        bike->pose.angles[2] += 4.0 * gBikeImpactBank;
 
         /* Wheelie. The branches at 0x8002FF3C and 0x8002FF44 share the button code.
          * guess: the first jumps to the body of case 2. The state copied at
          * 0x8002FF30 also selects the angle update at 0x8002FFA8. */
-        state = racer->state;
+        state = bike->state;
         tilt = 0.0;
-        if (racer->state == RACER_RIDES) {
+        if (bike->state == BIKE_RIDES) {
             goto wheelie;
         }
         switch (state) {
@@ -1804,17 +1754,18 @@ wheelie:
                 tilt = -40.0f;
             }
             break;
-        case RACER_UNK5:
+        case BIKE_UNK5:
             break;
         }
         tilt -= saved.angles[1];
         tilt *= 0.15f;
-        racer->pose.angles[1] = saved.angles[1] + tilt;
+        bike->pose.angles[1] = saved.angles[1] + tilt;
 
         switch (state) {
-        case RACER_RIDES:
+        case BIKE_RIDES:
+            /* Ease into the new direction, changing the bank faster than the pitch and heading. */
             for (i = 0; i < 3; i++) {
-                change[i] = racer->pose.angles[i] - saved.angles[i];
+                change[i] = bike->pose.angles[i] - saved.angles[i];
                 if (change[i] > 180.0f) {
                     change[i] -= degreesPerTurn;
                 }
@@ -1826,105 +1777,107 @@ wheelie:
                 } else {
                     change[i] *= 8.0f;
                 }
-                racer->pose.angles[i] = saved.angles[i] + change[i] * DT;
+                bike->pose.angles[i] = saved.angles[i] + change[i] * gFrameSeconds;
             }
             for (i = 0; i < 3; i++) {
-                if (racer->pose.angles[i] < 0.1 && racer->pose.angles[i] > -0.1) {
-                    racer->pose.angles[i] = 0.0f;
+                if (bike->pose.angles[i] < 0.1 && bike->pose.angles[i] > -0.1) {
+                    bike->pose.angles[i] = 0.0f;
                 }
             }
             break;
-        case RACER_CRASHES:
+        case BIKE_CRASHES:
             break;
-        case RACER_UNK5:
+        case BIKE_UNK5:
             break;
         }
 
-        /* Camera */
-        if (racer->turn < 5.0) {
-            D_800DE0D8 = D_800DE0DC - 15.0 * DT;
+        /* Sideways shift clamp (applied on a wall crash) and camera poses */
+        if (bike->forwardSpeed < 5.0) {
+            gBikeSideLimit = gBikeSideShift - 15.0 * gFrameSeconds;
         } else {
-            D_800DE0D8 += 30.0 * DT;
+            gBikeSideLimit += 30.0 * gFrameSeconds;
         }
-        if (D_800DE0D8 < 0.1) {
-            D_800DE0D8 = 0.1f;
+        if (gBikeSideLimit < 0.1) {
+            gBikeSideLimit = 0.1f;
         }
-        if (D_800DE0D8 > 80.0) {
-            D_800DE0D8 = 80.0f;
+        if (gBikeSideLimit > 80.0) {
+            gBikeSideLimit = 80.0f;
         }
         if (crashed) {
-            D_800DE0D8 = 0.1f;
+            gBikeSideLimit = 0.1f;
         }
-        D_800DE0DC = 0.0f;
+        gBikeSideShift = 0.0f;
         if (pose.position[2] < 2.01) {
             pose.position[2] = 2.01f;
         }
-        SET3(D_8018D1C0, 0.0f, 0.0f, 1.0f);
-        vec3Cross(D_8018D1D0, heading, D_8018D1C0);
-        vec3Normalize(D_8018D1D0);
-        COPY3(D_8018D290, racer->pose.position);
-        COPY3(D_8018D2A0, pose.position);
-        func_80010B54(racer->matrix, &racer->pose);
-        COPY3(D_8018D2B0, racer->matrix[1]);
-        ADD_SCALED(D_8018D210, D_8018D290, 1.5, D_8018D2B0);
-        ADD_SCALED(D_8018D220, D_8018D290, -1.5, D_8018D2B0);
-        ADD_SCALED(D_8018D1F0, D_8018D2A0, 1.5, heading);
-        ADD_SCALED(D_8018D200, D_8018D2A0, -1.5, heading);
-        DIFFERENCE(D_8018D270, D_8018D210, D_8018D1F0);
-        offset = DOT(D_8018D1D0, D_8018D270);
+        SET3(gBikeUpAxis, 0.0f, 0.0f, 1.0f);
+        vec3Cross(gBikeSideAxis, heading, gBikeUpAxis);
+        vec3Normalize(gBikeSideAxis);
+        COPY3(gBikeNewPosition, bike->pose.position);
+        COPY3(gBikeOldPosition, pose.position);
+        mat4FromPose(bike->matrix, &bike->pose);
+        COPY3(gBikeNewHeading, bike->matrix[1]);
+        ADD_SCALED3(gBikeNewFront, gBikeNewPosition, 1.5, gBikeNewHeading);
+        ADD_SCALED3(gBikeNewRear, gBikeNewPosition, -1.5, gBikeNewHeading);
+        ADD_SCALED3(gBikeOldFront, gBikeOldPosition, 1.5, heading);
+        ADD_SCALED3(gBikeOldRear, gBikeOldPosition, -1.5, heading);
+        SUBTRACT3(gBikePointShift, gBikeNewFront, gBikeOldFront);
+        offset = DOT(gBikeSideAxis, gBikePointShift);
         CLAMP_SIDE(offset)
-        D_800DE0DC = MAX(offset, D_800DE0DC);
-        D_800DE0DC = MAX(-offset, D_800DE0DC);
-        ADD_SCALED(D_8018D230, D_8018D1F0, offset, D_8018D1D0);
-        DIFFERENCE(D_8018D270, D_8018D220, D_8018D200);
-        offset = DOT(D_8018D1D0, D_8018D270);
+        gBikeSideShift = LARGER(offset, gBikeSideShift);
+        gBikeSideShift = LARGER(-offset, gBikeSideShift);
+        ADD_SCALED3(gBikeClampedFront, gBikeOldFront, offset, gBikeSideAxis);
+        SUBTRACT3(gBikePointShift, gBikeNewRear, gBikeOldRear);
+        offset = DOT(gBikeSideAxis, gBikePointShift);
         CLAMP_SIDE(offset)
-        D_800DE0DC = MAX(offset, D_800DE0DC);
-        D_800DE0DC = MAX(-offset, D_800DE0DC);
-        ADD_SCALED(D_8018D240, D_8018D200, offset, D_8018D1D0);
-        D_8018D230[2] = final0[2];
-        D_8018D240[2] = final2[2];
-        D_8018D250[0] = D_8018D230[0] + D_8018D240[0];
-        D_8018D250[1] = D_8018D230[1] + D_8018D240[1];
-        D_8018D250[2] = D_8018D230[2] + D_8018D240[2];
-        D_8018D250[0] *= 0.5;
-        D_8018D250[1] *= 0.5;
-        D_8018D250[2] *= 0.5;
-        DIFFERENCE(D_8018D280, D_8018D230, D_8018D240);
-        vec3Normalize(D_8018D280);
-        cameraYaw = atan2Degrees(-D_8018D280[0], D_8018D280[1]);
-        cameraRise = asinDegrees(D_8018D280[2]);
-        SET3(D_8018D260, cameraYaw, cameraRise, racer->pose.angles[2]);
+        gBikeSideShift = LARGER(offset, gBikeSideShift);
+        gBikeSideShift = LARGER(-offset, gBikeSideShift);
+        ADD_SCALED3(gBikeClampedRear, gBikeOldRear, offset, gBikeSideAxis);
+        gBikeClampedFront[2] = finalFront[2];
+        gBikeClampedRear[2] = finalRear[2];
+        gBikeClampedPosition[0] = gBikeClampedFront[0] + gBikeClampedRear[0];
+        gBikeClampedPosition[1] = gBikeClampedFront[1] + gBikeClampedRear[1];
+        gBikeClampedPosition[2] = gBikeClampedFront[2] + gBikeClampedRear[2];
+        gBikeClampedPosition[0] *= 0.5;
+        gBikeClampedPosition[1] *= 0.5;
+        gBikeClampedPosition[2] *= 0.5;
+        SUBTRACT3(gBikeScratch, gBikeClampedFront, gBikeClampedRear);
+        vec3Normalize(gBikeScratch);
+        cameraYaw = atan2Degrees(-gBikeScratch[0], gBikeScratch[1]);
+        cameraRise = asinDegrees(gBikeScratch[2]);
+        SET3(gBikeClampedAngles, cameraYaw, cameraRise, bike->pose.angles[2]);
         if (crashed) {
-            COPY3(racer->pose.position, D_8018D250);
-            COPY3(racer->pose.angles, D_8018D260);
+            COPY3(bike->pose.position, gBikeClampedPosition);
+            COPY3(bike->pose.angles, gBikeClampedAngles);
         }
-        view = racer->pose;
-        ADD_SCALED(D_8018D280, racer->pose.position, -1.0, heading);
-        D_8018D280[2] += 1.7;
-        COPY3(BIKE(racer)->eye, D_8018D280);
-        D_8018D280[0] = pose.angles[0];
-        D_8018D280[1] = 0.0f;
-        D_8018D280[2] = (view.angles[2] + pose.angles[2]) / 2;
-        COPY3(BIKE(racer)->eyeAngles, D_8018D280);
-        ADD_SCALED(D_8018D280, D_8018D2A0, -6.0, heading);
-        D_8018D280[2] += 4.0;
-        COPY3(BIKE(racer)->farEye, D_8018D280);
-        D_8018D280[0] = pose.angles[0];
-        D_8018D280[1] = 0.0f;
-        D_8018D280[2] = (view.angles[2] + pose.angles[2]) / 2;
-        COPY3(BIKE(racer)->farEyeAngles, D_8018D280);
-        view.angles[2] += 30.0 * D_800DDEC4;
-        view.angles[2] += 10.0 * D_800DDEC8;
-        func_80010B54(racer->matrix, &view);
+
+        /* Set up one camera at the rider's eyes and another behind the bike. */
+        view = bike->pose;
+        ADD_SCALED3(gBikeScratch, bike->pose.position, -1.0, heading);
+        gBikeScratch[2] += 1.7;
+        COPY3(bike->eye.position, gBikeScratch);
+        gBikeScratch[0] = pose.angles[0];
+        gBikeScratch[1] = 0.0f;
+        gBikeScratch[2] = (view.angles[2] + pose.angles[2]) / 2;
+        COPY3(bike->eye.angles, gBikeScratch);
+        ADD_SCALED3(gBikeScratch, gBikeOldPosition, -6.0, heading);
+        gBikeScratch[2] += 4.0;
+        COPY3(bike->farEye.position, gBikeScratch);
+        gBikeScratch[0] = pose.angles[0];
+        gBikeScratch[1] = 0.0f;
+        gBikeScratch[2] = (view.angles[2] + pose.angles[2]) / 2;
+        COPY3(bike->farEye.angles, gBikeScratch);
+        view.angles[2] += 30.0 * gBikeKick;
+        view.angles[2] += 10.0 * gBikeImpactBank;
+        mat4FromPose(bike->matrix, &view);
     }
 
     /* The shadow follows the slope of the ground */
-    if (BIKE(racer)->shadow) {
+    if (bike->flatNode) {
         shear = up[0] / up[2];
         shear = sqrtf(shear * shear + 1.0f);
         stretch = 1.0f / forward[1];
-        mat4Copy(shadow, racer->matrix);
+        mat4Copy(shadow, bike->matrix);
         shadow[3][0] = 0.0;
         shadow[3][1] = 0.0;
         shadow[3][2] = 0.0;
@@ -1932,11 +1885,11 @@ wheelie:
             shadow[i][0] *= shear;
             shadow[i][1] *= stretch;
         }
-        if (BIKE(racer)->shadow) {
-            func_80011378(BIKE(racer)->shadow, shadow);
+        if (bike->flatNode) {
+            nodeSetMatrix(bike->flatNode, shadow);
         }
     }
-    if (BIKE(racer)->flat) {
+    if (bike->shadow) {
         vec3Cross(normal, forward, up);
         COPY3(shadow[0], normal);
         COPY3(shadow[1], forward);
@@ -1948,78 +1901,77 @@ wheelie:
         shadow[3][0] = point[0];
         shadow[3][1] = point[1];
         shadow[3][2] = point[2] + 0.5f;
-        if (BIKE(racer)->flat) {
-            func_80011378(BIKE(racer)->flat, shadow);
+        if (bike->shadow) {
+            nodeSetMatrix(bike->shadow, shadow);
         }
     }
 }
 
 /* Pass the bike matrix to its model and choose which parts are shown. */
-void func_80030BDC(Racer *racer)
+void bikeDraw(Bike *bike)
 {
     Node *rider;
 
-    if (racer->node == 0) {
+    if (bike->node == 0) {
         return;
     }
-    func_80011378(racer->node, racer->matrix);
-    if (racer->flags & RACER_PLAYER) {
-        if (racer->state == RACER_CRASHES || racer->state == RACER_GONE) {
-            func_8001193C(racer->node, 0, 0, 0, 0);
+    nodeSetMatrix(bike->node, bike->matrix);
+    if (bike->flags & BIKE_PLAYER) {
+        if (bike->state == BIKE_CRASHES || bike->state == BIKE_GONE) {
+            HIDE_NODE(bike->node);
         } else {
-            func_8001193C(racer->node, 0, ALL, 0, 0);
+            SHOW_NODE(bike->node);
         }
-        rider = BIKE(racer)->rider;
+        rider = bike->rider;
         if (rider != 0) {
-            if (D_800D1388 == 4) {
-                func_8001193C(rider, 0, 0, 0, 0);
+            if (gCameraIndex == CAMERA_EYES) {
+                HIDE_NODE(rider);
             } else {
-                func_8001193C(rider, 0, ALL, 0, 0);
+                SHOW_NODE(rider);
             }
         }
-    } else if (racer->area != 0 && (racer->area->flags & AREA_SHOWN)) {
-        if (racer->state == RACER_CRASHES || racer->state == RACER_GONE) {
-            func_8001193C(racer->node, 0, 0, 0, 0);
+    } else if (bike->area != 0 && (bike->area->flags & AREA_SHOWN)) {
+        if (bike->state == BIKE_CRASHES || bike->state == BIKE_GONE) {
+            HIDE_NODE(bike->node);
         } else {
-            func_8001193C(racer->node, 0, ALL, 0, 0);
+            SHOW_NODE(bike->node);
         }
     } else {
-        func_8001193C(racer->node, 0, 0, 0, 0);
+        HIDE_NODE(bike->node);
     }
 }
 
-#undef BIKE
-#define BIKE(actor) ((Racer *)(actor))
+#define BIKE(actor) ((Bike *)(actor))
 #define MESSAGE(m) ((RiderMessage *)(m))
 #define FOLLOWER(r) ((PathFollower *)&BIKE(r)->speed)
-#define RIDER(r) ((RiderControl *)&BIKE(r)->unkEC[8])
 
-void func_80030D48(Actor *actor, void *message, void *sameMessage)
+/* Handles gang glue release/queries, pause HUD refresh, race start, and pickups. */
+void bikeReceive(Actor *actor, void *message, void *sameMessage)
 {
     RiderMessage reply;
     char text[256];
-    Pickup *pickup;
+    Prop *pickup;
 
     switch (MESSAGE(message)->kind) {
-    case 'Glue':
-        if (MESSAGE(message)->data.sender == RIDER(actor)->leader) {
-            BIKE(actor)->speed = BY_DIFFICULTY(0.03, 0.08, 0.11);
-            BIKE(actor)->flags &= ~RACER_LEADS;
+    case MESSAGE_UNGLUE:
+        if (MESSAGE(message)->data.sender == BIKE(actor)->gluedTo) {
+            BIKE(actor)->speed = GANG_MIN_SPEED;
+            BIKE(actor)->flags &= ~BIKE_GLUED;
         }
         break;
 
-    case 'Glu?':
-        if (BIKE(actor)->state != RACER_GONE && actor->id != 0 && (BIKE(actor)->flags & RACER_LEADS)) {
+    case MESSAGE_ASK_GLUED:
+        if (BIKE(actor)->state != BIKE_GONE && actor->id != 0 && (BIKE(actor)->flags & BIKE_GLUED)) {
             MESSAGE(message)->data.value = 1;
         }
         break;
 
-    case 'Paws':
-        D_800E224C = 1.0f;
-        func_8002966C(BIKE(actor));
+    case MESSAGE_PAUSE:
+        gLivesAlpha = 1.0f;
+        bikeUpdateDisplay(BIKE(actor));
         break;
 
-    case 'LStr':
+    case MESSAGE_RACE_START:
         BIKE(actor)->area = 0;
         if (actor->id == 1) {
             FOLLOWER(actor)->points[0] = 0;
@@ -2036,33 +1988,33 @@ void func_80030D48(Actor *actor, void *message, void *sameMessage)
         }
         break;
 
-    case 'HDfo':
+    case MESSAGE_TOUCH:
         pickup = MESSAGE(message)->data.pickup;
-        reply.kind = 'Gotn';
+        reply.kind = MESSAGE_TAKEN;
         reply.data.sender = BIKE(actor);
-        if (pickup->state == 3) {
+        if (pickup->subKind == PROP_START_AGAIN) {
             break;
         }
         switch (pickup->type) {
-        case 3:
-            func_80026744((Actor *)pickup, &reply);
+        case PICKUP_INVINCIBILITY:
+            actorSend((Actor *)pickup, &reply);
             break;
-        case 4:
-            D_800E224C = 1.0f;
-            func_80026744((Actor *)pickup, &reply);
-            if (D_800E2330 < 999) {
-                D_800E2330++;
+        case PICKUP_EXTRA_LIFE:
+            gLivesAlpha = 1.0f;
+            actorSend((Actor *)pickup, &reply);
+            if (gLives < 999) {
+                gLives++;
             }
-            func_800072C0(0x39, 4, 0.25f, 30000, 0);
-            func_800BFFF0(text, D_800D47D8);
-            func_8002A324(text);
+            soundPlay(SOUND_REWARD, 4, 0.25f, 30000, 0);
+            formatText(text, gTextExtraLife);
+            bikeShowMessage(text);
             break;
-        case 21:
-            D_8018F370++;
-            func_80026744((Actor *)pickup, &reply);
-            func_800072C0(0x39, 4, 0.25f, 30000, 0);
-            func_800BFFF0(text, D_800D47B4);
-            func_8002A324(text);
+        case PICKUP_CHALLENGE_POINT:
+            gChallengePoints++;
+            actorSend((Actor *)pickup, &reply);
+            soundPlay(SOUND_REWARD, 4, 0.25f, 30000, 0);
+            formatText(text, gTextChallengePoint);
+            bikeShowMessage(text);
             break;
         }
         break;

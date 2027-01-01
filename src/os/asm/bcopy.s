@@ -12,9 +12,9 @@
 .text
 .set noreorder
 .set noat
-.globl func_800C9B30
-.ent func_800C9B30
-func_800C9B30:
+.globl memoryCopy
+.ent memoryCopy
+memoryCopy:
     /* Quick exit for zero length or identical pointers; save dst in a3 for return. */
     beqz    a2, .Lfwd_done
      move   a3, a1
@@ -267,4 +267,4 @@ func_800C9B30:
     addiu   a2, a2, -WORD_STEP
     b       .Lbwd_word
      sw     v0, 0(a1)
-.end func_800C9B30
+.end memoryCopy

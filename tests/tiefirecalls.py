@@ -53,11 +53,11 @@ RNG_SEED = 0x80190084           # static int seed in func_800B9750
 TIE_SIZE = 0x15C
 SHOT_SIZE = 0xB8
 NODE_SIZE = 0x48
-TIE_GROUP_1 = 0x1
-TIE_GROUP_2 = 0x2
-TIE_GROUP_4 = 0x4
-TIE_GROUP_8 = 0x8
-TIE_UNK1000 = 0x1000
+TIE_TYPE_FIGHTER = 0x1
+TIE_TYPE_STAR_VIPER = 0x2
+TIE_TYPE_XWING = 0x4
+TIE_TYPE_FALCON = 0x8
+TIE_ALLY = 0x1000
 TIE_NO_SHOTS = 0x8000
 TIE_FLIES = 0
 TIE_LEAVES = 2
@@ -184,9 +184,9 @@ def exercise(results, sections):
 
     # Disabled shots and group 8 must leave the entire fixture untouched.
     for delay in (0.5, 0.0):
-        set_tie(TIE_NO_SHOTS | TIE_GROUP_4, shot_time=delay, area=1, node_flags=0x100, seed=1)
+        set_tie(TIE_NO_SHOTS | TIE_TYPE_XWING, shot_time=delay, area=1, node_flags=0x100, seed=1)
         call(FIRE, tie, 0, 0)
-    for flags, area in ((TIE_GROUP_8, 0), (TIE_GROUP_8, 1), (TIE_GROUP_4 | TIE_GROUP_8, 1)):
+    for flags, area in ((TIE_TYPE_FALCON, 0), (TIE_TYPE_FALCON, 1), (TIE_TYPE_XWING | TIE_TYPE_FALCON, 1)):
         set_tie(flags, area=area, seed=1)
         call(FIRE, tie, 0, 0)
 
@@ -197,7 +197,7 @@ def exercise(results, sections):
     # The node test and the first draw with seed 2 suppress forward firing.
     forward = (0, 1, 0)
     for flags, area, node_flags, seed, strength in (
-        (0, 0, 0, 1, 3), (TIE_UNK1000, 1, 0, 1, 1), (TIE_GROUP_4, 1, 0x100, 2, 3)
+        (0, 0, 0, 1, 3), (TIE_ALLY, 1, 0, 1, 1), (TIE_TYPE_XWING, 1, 0x100, 2, 3)
     ):
         set_tie(flags, area=area, node_flags=node_flags, seed=seed)
         shot = fire(1)
@@ -221,10 +221,10 @@ def exercise(results, sections):
         expect(tie + 0xB0, "f", delay)
         expect(SHOT_OFFSET, "3f", *offset)
         position = tuple(p + d for p, d in zip(BASE_MAT[12:15], _rot_y90(offset)))
-        check_shot(shot, 0, position, forward, 1, 3, "group 4")
+        check_shot(shot, 0, position, forward, 1, 3, "X-wing")
         return position
 
-    first = move_muzzle(1, TIE_GROUP_4, (-12, 10, 5.6))
+    first = move_muzzle(1, TIE_TYPE_XWING, (-12, 10, 5.6))
     # A different fighter reuses the offset relative to its own position.
     original = tie
     tie = mem.alloc(TIE_SIZE)
@@ -235,11 +235,11 @@ def exercise(results, sections):
     check_shot(fire(1), 1, (first[0] + 64, *first[1:]), forward, 5, 3, "retained offset")
     tie = original
     offset = (12, 10, -5.6)
-    second = move_muzzle(4, TIE_GROUP_4 | TIE_GROUP_2, offset)
+    second = move_muzzle(4, TIE_TYPE_XWING | TIE_TYPE_STAR_VIPER, offset)
 
     # Exact 0.2s elapsed (0.2 - 0.0 == 0.2) must not refresh the miss bytes.
     mem.store(FRAME_TIME, "d", 0.2)
-    set_tie(TIE_GROUP_2 | TIE_GROUP_8, seed=4)
+    set_tie(TIE_TYPE_STAR_VIPER | TIE_TYPE_FALCON, seed=4)
     call(FIRE, tie, 0, 0, writable=random_delay())
     expect(MISS_YAW, "B", 0)
     expect(MISS_PITCH, "B", 0)
@@ -249,7 +249,7 @@ def exercise(results, sections):
     seed, delay = _lcg_range(34, 0.1, 0.6)
     seed, yaw = _lcg_range(seed, -9, 9)
     seed, pitch = _lcg_range(seed, -9, 9)
-    set_tie(TIE_GROUP_1, seed=34)
+    set_tie(TIE_TYPE_FIGHTER, seed=34)
     shot = fire(1, spread + timed)
     expect(tie + 0xB0, "f", delay)
     expect(MISS_YAW, "B", int(yaw))
@@ -267,7 +267,7 @@ def exercise(results, sections):
     # A target behind a departing fighter cannot steer the shot on the forward path.
     mem.store(FRAME_TIME, "d", 1.1)
     mem.store(target + 0x30, "3f", 100, 100, 300)
-    set_tie(TIE_GROUP_2, state=TIE_LEAVES, area=1, seed=265)
+    set_tie(TIE_TYPE_STAR_VIPER, state=TIE_LEAVES, area=1, seed=265)
     shot = fire(1, timed)
     expect(tie + 0xB0, "f", 0.1)
     expect(tie + 0x20, "16f", *BASE_MAT)
@@ -277,7 +277,7 @@ def exercise(results, sections):
     # Group 8 blocks the shot after the error calculation. A negative yaw wraps to a byte.
     mem.store(FRAME_TIME, "d", 2.0)
     mem.store(target + 0x30, "3f", 100, 300, 300)
-    set_tie(TIE_GROUP_2 | TIE_GROUP_8, seed=4)
+    set_tie(TIE_TYPE_STAR_VIPER | TIE_TYPE_FALCON, seed=4)
     call(FIRE, tie, 0, 0, writable=random_delay() + spread)
     expect(tie + 0xB0, "f", 0.1)
     expect(MISS_YAW, "B", 255)
@@ -285,17 +285,17 @@ def exercise(results, sections):
     expect(LAST_SHOT_TIME, "f", 1.1)
 
     mem.store(FRAME_TIME, "d", 2.1)
-    set_tie(TIE_GROUP_2 | TIE_GROUP_1, state=TIE_LEAVES, seed=265)
+    set_tie(TIE_TYPE_STAR_VIPER | TIE_TYPE_FIGHTER, state=TIE_LEAVES, seed=265)
     call(FIRE, tie, 0, 0, writable=random_delay() + spread)
-    set_tie(TIE_GROUP_2 | TIE_GROUP_1, state=TIE_FLIES, seed=265)
+    set_tie(TIE_TYPE_STAR_VIPER | TIE_TYPE_FIGHTER, state=TIE_FLIES, seed=265)
     shot = fire(1, spread + timed)
     expect(LAST_SHOT_TIME, "f", 2.1)
     expect(shot + 0x6C, "f", 17.5)
 
     # Cover the other two (+/-12, 10, +/-5.6) quadrants and keep forward firing
     # active when node_flags is set but RANDOM() <= 0.75.
-    move_muzzle(1, TIE_GROUP_4, (12, 10, 5.6), node_flags=0x100)
-    neg_both = move_muzzle(4, TIE_GROUP_4, (-12, 10, -5.6), node_flags=0x100)
+    move_muzzle(1, TIE_TYPE_XWING, (12, 10, 5.6), node_flags=0x100)
+    neg_both = move_muzzle(4, TIE_TYPE_XWING, (-12, 10, -5.6), node_flags=0x100)
     set_tie(0, seed=1)
     check_shot(fire(1), 1, neg_both, forward, 5, 3, "retained neg-both")
 
@@ -304,32 +304,32 @@ def exercise(results, sections):
     mem.store(FRAME_TIME, "d", 2.5)
     a17 = math.radians(17)
     mem.store(target + 0x30, "3f", 100 + 100 * math.sin(a17), 200 + 100 * math.cos(a17), 300)
-    set_tie(TIE_GROUP_1, seed=38)
+    set_tie(TIE_TYPE_FIGHTER, seed=38)
     call(FIRE, tie, 0, 0, writable=random_delay() + spread)
     expect(LAST_SHOT_TIME, "f", 2.1)
     a25 = math.radians(25)
     mem.store(target + 0x30, "3f", 100 + 100 * math.sin(a25), 200 + 100 * math.cos(a25), 300)
-    set_tie(TIE_GROUP_2, seed=38)
+    set_tie(TIE_TYPE_STAR_VIPER, seed=38)
     shot = fire(1, spread + timed)
     expect(tie + 0xB0, "f", 1.0)
     expect(shot + 0x6C, "f", 10.0)
     expect(LAST_SHOT_TIME, "f", 2.5)
     mem.store(DIFFICULTY, "h", 3)
     mem.store(FRAME_TIME, "d", 3.0)
-    set_tie(TIE_GROUP_1, seed=38)
+    set_tie(TIE_TYPE_FIGHTER, seed=38)
     shot = fire(1, spread + timed)
     expect(shot + 0x6C, "f", 18.0)
     expect(LAST_SHOT_TIME, "f", 3.0)
     a48 = math.radians(48)
     mem.store(target + 0x30, "3f", 100 + 100 * math.sin(a48), 200 + 100 * math.cos(a48), 300)
     mem.store(FRAME_TIME, "d", 3.5)
-    set_tie(TIE_GROUP_2, seed=2)
+    set_tie(TIE_TYPE_STAR_VIPER, seed=2)
     call(FIRE, tie, 0, 0, writable=random_delay() + spread)
     expect(tie + 0xB0, "f", _f32(2 * _f32(-0.3) + 1.0))
     expect(LAST_SHOT_TIME, "f", 3.0)
     mem.store(target + 0x30, "3f", 100, 300, 300)
     mem.store(FRAME_TIME, "d", 4.0)
-    set_tie(TIE_GROUP_1, seed=32)
+    set_tie(TIE_TYPE_FIGHTER, seed=32)
     call(FIRE, tie, 0, 0, writable=random_delay() + spread)
     expect(MISS_YAW, "B", 255)
     expect(LAST_SHOT_TIME, "f", 3.0)

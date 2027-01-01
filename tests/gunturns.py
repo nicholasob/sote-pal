@@ -6,7 +6,7 @@ from linked import CallBuffers, guarded_calls
 
 LATE_TURN = 0x80086C68          # func_80086C68 (src/gun_actor.c)
 ORIENT = 0x80085E40             # func_80085E40 (src/gun_actor.c)
-MAT4_ROW = 0x8000F35C           # mat4GetRow3 (src/geometry.c)
+MAT4_ROW = 0x8000F35C           # mat4GetRowVec3 (src/geometry.c)
 VEC3_COPY = 0x8000EF6C          # vec3Copy (src/geometry.c)
 VEC3_DOT = 0x8000F074           # vec3Dot (src/geometry.c)
 VEC3_LEN = 0x8000F0A4           # vec3Length (src/geometry.c)
@@ -14,7 +14,7 @@ VEC3_NORM = 0x8000F1E0          # vec3Normalize (src/geometry.c)
 VEC3_CROSS = 0x8000F240         # vec3Cross (src/geometry.c)
 VEC3_SCALE = 0x8000F2C8         # vec3Scale (src/geometry.c)
 VEC3_ADD_SCALED = 0x8000F2F4    # vec3AddScaled (src/geometry.c)
-SQRT_FLOAT = 0x800BE510         # sqrtf (src/main/800BE510.c)
+SQRT_FLOAT = 0x800BE510         # sqrtf (src/math/sqrt.c)
 ROUTINES = {
     LATE_TURN, ORIENT, MAT4_ROW, VEC3_COPY, VEC3_DOT, VEC3_LEN,
     VEC3_NORM, VEC3_CROSS, VEC3_SCALE, VEC3_ADD_SCALED, SQRT_FLOAT,

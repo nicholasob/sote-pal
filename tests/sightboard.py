@@ -1,4 +1,4 @@
-"""Exercise boss line-of-sight checks (func_8003E168) with real wall and Boxx raycasts."""
+"""Exercise boss line-of-sight checks (func_8003E168) with real wall and Box raycasts."""
 import math
 import struct
 
@@ -6,18 +6,18 @@ import unicorn as uc
 from unicorn import mips_const as reg
 from linked import CallBuffers, guarded_calls
 from placecalls import (
-    AREA_SIZE, COLLISION_STATE, ITEM_NEIGHBORS, ITEM_NODE_9, MESH_SIZE,
+    AREA_SIZE, COLLISION_STATE, ITEM_NEIGHBORS, ITEM_SCENERY, MESH_SIZE,
     NODE_MESHES, NODE_SIZE, RAY_BACKFACE, VERTEX_ARRAY,
 )
 from resources import RAM
 
-SIGHT_TEST = 0x8003E168         # func_8003E168 (src/navigation.c)
+SIGHT_TEST = 0x8003E168         # func_8003E168 (src/boss.c)
 DEBUG_KIND = 0x800B9A64         # func_800B9A64 (src/frame_time.c)
 
-IG88_GUN0 = 0x800DF698          # Vec3 D_800DF698 in src/navigation.c .data
-IG88_GUN1 = 0x800DF6A4          # Vec3 D_800DF6A4 in src/navigation.c .data
+IG88_GUN0 = 0x800DF698          # Vec3 D_800DF698 in src/boss.c .data
+IG88_GUN1 = 0x800DF6A4          # Vec3 D_800DF6A4 in src/boss.c .data
 BOXX_COUNT = 0x80113FF0         # D_80113FE8.count
-BOXX_PTR = 0x80114010           # Boxx *D_80114010
+BOXX_PTR = 0x80114010           # Box *D_80114010
 
 BOSS_SIZE = 0x7C8
 ACTOR_SIZE = 0x70
@@ -36,7 +36,7 @@ ROUTINES = {
     0x80019038,
     0x80065DF0, 0x80065CF4, 0x80065738, 0x800656B8, 0x80065624,
     0x80035910, 0x800A3BA8,
-    # Real Boxx raycast (writes *actor even when withActors == 0)
+    # Real Box raycast (writes *actor even when withActors == 0)
     0x80055048, 0x80054AEC, 0x80054978, 0x80054A7C,
     # Real static mesh/triangle/plane raycast
     0x80004598, 0x800044F4, 0x80004340, 0x800039A8,
@@ -88,7 +88,7 @@ def exercise(results, sections):
     wall_nbr = mem.alloc(8)
     mem.store(wall_nbr, "II", wall_area, 0)
     mem.store(wall_area, "I3fIhh", 1, 0.0, 0.0, 0.0, 0, 0, 0)
-    mem.store(wall_area + 0x18, "3B", ITEM_NEIGHBORS, ITEM_NODE_9, 0)
+    mem.store(wall_area + 0x18, "3B", ITEM_NEIGHBORS, ITEM_SCENERY, 0)
     mem.store(wall_area + 0x38, "3I", wall_nbr, wall_node, 0)
 
     open_area = mem.alloc(AREA_SIZE)
@@ -184,21 +184,21 @@ def exercise(results, sections):
     check_case("glad s2 blocked by wall", GLAD, wall=True, stage=2,
                bt=(1.0, 1.0), facing=-0.9, min_facing=0.9, want_ret=0)
 
-    # 3. Origin/height distinctions verified purely from wall/Boxx outcomes:
+    # 3. Origin/height distinctions verified purely from wall/Box outcomes:
     #    load (z=6) clears wall at mid z=13 while slav (z=0) hits on both rays (mid z=10,11).
     check_case("load z=6 clears wall", LOAD, wall=True, bt=(20.0, 22.0), want_ret=1)
     check_case("slav z=0 blocked on both rays", SLAV, wall=True, bt=(20.0, 22.0), want_ret=0)
     #    boba (z=6) aims at midpoint (bottom+top)/2: bt=(0,24) -> mid 12 -> wall hit z=9.
     check_case("boba midpoint hits wall", BOBA, wall=True, bt=(0.0, 24.0), want_ret=0)
     check_case("boba midpoint clears wall", BOBA, wall=True, bt=(16.0, 24.0), want_ret=1)
-    #    IG88 gun 0 (D_800DF698, x=+1.25) hits Boxx at x=+1.5; gun 1 (D_800DF6A4, x=-2.37) clears it.
+    #    IG88 gun 0 (D_800DF698, x=+1.25) hits Box at x=+1.5; gun 1 (D_800DF6A4, x=-2.37) clears it.
     ig_box = ((BOXX, (1.5, 20.0, 6.0), 1.0),)
-    check_case("IG88 gun 0 hits +X Boxx", IG88, gun=0, boxes_spec=ig_box,
+    check_case("IG88 gun 0 hits +X Box", IG88, gun=0, boxes_spec=ig_box,
                tpos=(1.5, 40.0, 0.0), bt=(2.0, 6.0), other=0, want_ret=0, want_kinds=(BOXX,))
-    check_case("IG88 gun 1 clears +X Boxx", IG88, gun=1, boxes_spec=ig_box,
+    check_case("IG88 gun 1 clears +X Box", IG88, gun=1, boxes_spec=ig_box,
                tpos=(1.5, 40.0, 0.0), bt=(2.0, 6.0), other=0, want_ret=1)
     #    Rotated boss transform moves IG88 gun 0 (+1.25, +2.5) by +90 deg Z to (-2.5, +1.25).
-    check_case("IG88 rotated matrix hits rotated Boxx", IG88, gun=0, boss_mat=_mat4(yaw_deg=90.0),
+    check_case("IG88 rotated matrix hits rotated Box", IG88, gun=0, boss_mat=_mat4(yaw_deg=90.0),
                boxes_spec=((BOXX, (-1.25, 20.0, 6.0), 1.0),),
                tpos=(0.0, 40.0, 0.0), bt=(2.0, 6.0), other=BOXX, want_ret=1, want_kinds=(BOXX,))
 
@@ -211,33 +211,33 @@ def exercise(results, sections):
     low_box = (BOXX, (0.0, 20.0, 7.5), 3.0)
     high_box = (BOXX, (0.0, 20.0, 20.0), 3.0)
     high_crte = (CRTE, (0.0, 20.0, 20.0), 3.0)
-    #    Low hits Boxx, non-degenerate high misses -> func_80065738 clears *actor=0 -> shoots.
-    check_case("ATST low Boxx + high miss clears actor", ATST, boxes_spec=(low_box,),
+    #    Low hits Box, non-degenerate high misses -> func_80065738 clears *actor=0 -> shoots.
+    check_case("ATST low Box + high miss clears actor", ATST, boxes_spec=(low_box,),
                bt=(0.0, 25.0), other=0, want_ret=1)
-    #    Low misses, high hits Boxx -> lowDistance < 0 skips actor check -> shoots.
-    check_case("ATST low miss + high Boxx skips actor check", ATST, boxes_spec=(high_box,),
+    #    Low misses, high hits Box -> lowDistance < 0 skips actor check -> shoots.
+    check_case("ATST low miss + high Box skips actor check", ATST, boxes_spec=(high_box,),
                bt=(0.0, 25.0), other=0, want_ret=1)
-    #    Low hits wall (low>=0), high hits Boxx (*actor=Boxx) -> shared actor check triggers!
-    check_case("ATST low wall + high Boxx matches other (below minFacing)", ATST, wall=True,
+    #    Low hits wall (low>=0), high hits Box (*actor=Box) -> shared actor check triggers!
+    check_case("ATST low wall + high Box matches other (below minFacing)", ATST, wall=True,
                boxes_spec=(high_box,), bt=(0.0, 25.0), facing=0.1, min_facing=0.9,
                other=BOXX, want_ret=1, want_kinds=(BOXX,))
-    check_case("ATST low wall + high Boxx non-target kind", ATST, wall=True,
+    check_case("ATST low wall + high Box non-target kind", ATST, wall=True,
                boxes_spec=(high_box,), bt=(0.0, 25.0), other=CRTE, want_ret=0, want_kinds=(BOXX,))
-    #    Low hits Boxx, high hits Crte -> high overwrites shared *actor from Boxx to Crte.
-    check_case("ATST high Crte overwrites low Boxx (match Crte)", ATST, boxes_spec=(low_box, high_crte),
+    #    Low hits Box, high hits Crte -> high overwrites shared *actor from Box to Crte.
+    check_case("ATST high Crte overwrites low Box (match Crte)", ATST, boxes_spec=(low_box, high_crte),
                bt=(0.0, 25.0), other=CRTE, want_ret=1, want_kinds=(CRTE,))
-    check_case("ATST high Crte overwrites low Boxx (reject Boxx)", ATST, boxes_spec=(low_box, high_crte),
+    check_case("ATST high Crte overwrites low Box (reject Box)", ATST, boxes_spec=(low_box, high_crte),
                bt=(0.0, 25.0), other=BOXX, want_ret=0, want_kinds=(CRTE,))
-    #    Shared target (actor == boss->aim.target): low hits wall at y=20, high hits target Boxx at y=40;
+    #    Shared target (actor == boss->aim.target): low hits wall at y=20, high hits target Box at y=40;
     #    skips other-kind shortcut & func_800B9A64, falls through to (low>=0 && high>=0) -> returns 0.
-    check_case("ATST shared target Boxx skips shortcut", ATST, wall=True, target_mode="box0",
+    check_case("ATST shared target Box skips shortcut", ATST, wall=True, target_mode="box0",
                boxes_spec=((BOXX, (0.0, 40.0, 20.0), 3.0),), bt=(-18.0, 0.0), other=BOXX, want_ret=0)
-    check_case("boba shared target Boxx skips shortcut", BOBA, target_mode="box0",
+    check_case("boba shared target Box skips shortcut", BOBA, target_mode="box0",
                boxes_spec=((BOXX, (0.0, 20.0, 6.0), 4.0),), bt=(-2.0, 2.0), other=BOXX, want_ret=0)
-    check_case("boba Boxx matches other below minFacing", BOBA,
+    check_case("boba Box matches other below minFacing", BOBA,
                boxes_spec=((BOXX, (0.0, 20.0, 6.0), 4.0),), bt=(2.0, 10.0),
                facing=0.1, min_facing=0.9, other=BOXX, want_ret=1, want_kinds=(BOXX,))
-    check_case("boba Boxx non-target kind", BOBA,
+    check_case("boba Box non-target kind", BOBA,
                boxes_spec=((BOXX, (0.0, 20.0, 6.0), 4.0),), bt=(2.0, 10.0),
                other=CRTE, want_ret=0, want_kinds=(BOXX,))
 
@@ -245,7 +245,7 @@ def exercise(results, sections):
     stale_box = ((BOXX, (0.0, 0.0, 7.5), 3.0),)
     check_case("ATST stale actor len=0, other=0 blocks", ATST, boxes_spec=stale_box,
                tpos=(0.0, 0.0, 0.0), bt=(0.0, 15.0), other=0, want_ret=0, want_kinds=(BOXX,))
-    check_case("ATST stale actor len=0, other=Boxx allows below minFacing", ATST, boxes_spec=stale_box,
+    check_case("ATST stale actor len=0, other=Box allows below minFacing", ATST, boxes_spec=stale_box,
                tpos=(0.0, 0.0, 0.0), bt=(0.0, 15.0), facing=0.1, min_facing=0.9,
                other=BOXX, want_ret=1, want_kinds=(BOXX,))
     slav_box = ((BOXX, (0.0, 0.0, -7.5), 3.0),)

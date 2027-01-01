@@ -5,6 +5,7 @@ import struct
 import tempfile
 
 from inline_test import constant_return, fixed_arguments
+from quotes import named
 from rom import BOOT, BUILD, ROOT
 
 
@@ -48,6 +49,7 @@ def inline_units(check, by_name, sections, memory):
             if also:
                 text += "\n" + (ROOT / also).read_text(encoding="utf-8")
             for old, new in edits:
+                old, new = named(old), named(new)
                 if text.count(old) != 1:
                     raise ValueError(f"stale {file} target: {old}")
                 text = text.replace(old, new)
@@ -56,8 +58,9 @@ def inline_units(check, by_name, sections, memory):
         # The helper disappears from its only caller. PAL has no bare return for it.
         draft("src/audio/filter_init.c",
               ("void func_800CCEA0", "static int spare(ALFilter *f)\n{\n    return f->type * 3 + 1;\n}\n\nvoid func_800CCEA0"),
-              ("    f->source = 0;", "    spare(f);\n    f->source = 0;"))
-        expect("ignored helper", check([by_name["func_800CCEA0"]], source), {"func_800CCEA0": "unindexed function spare"})
+              ("    filter->source = 0;", "    spare(filter);\n    filter->source = 0;"))
+        caller = by_name["func_800CCEA0"]
+        expect("ignored helper", check([caller], source), {caller.symbol: "unindexed function spare"})
 
         # Combine the exact removal routine and two C models in a fixture.
         # An extra helper has to be used, even in a partially matching file.
@@ -81,13 +84,13 @@ def inline_units(check, by_name, sections, memory):
         # Both rows only pass on the literal 1. The real helpers were left without a row.
         leaf, mid = by_name["func_800BF3CC"], by_name["func_800BF3D4"]
         text = (ROOT / leaf.file).read_text(encoding="utf-8")
-        call, above = "mask = func_800C85A0(1);", "static void func_800BF350"
+        call, above = named("mask = func_800C85A0(CPU_INTR_MASK_NONE);"), named("static void func_800BF350")
         if text.count(call) != 1 or text.count(above) != 1:
             raise ValueError("stale dispatch.c target")
         text = text.replace(leaf.symbol, "scaleTime").replace(mid.symbol, "handleEvent")
-        text = text.replace(call, "mask = func_800C85A0(func_800BF3D4(0));")
-        text = text.replace(above, "static int func_800BF3CC(int a)\n{\n    return a + 1;\n}\n\n"
-                            "static int func_800BF3D4(int a)\n{\n    return func_800BF3CC(a);\n}\n\n" + above)
+        text = text.replace(call, named("mask = func_800C85A0(func_800BF3D4(0));"))
+        text = text.replace(above, named("static int func_800BF3CC(int a)\n{\n    return a + 1;\n}\n\n"
+                                  "static int func_800BF3D4(int a)\n{\n    return func_800BF3CC(a);\n}\n\n") + above)
         source.write_text(text, encoding="utf-8", newline="\n")
         expect("literal through two rows", check([leaf, mid], source),
                {leaf.symbol: "unverified inline caller", mid.symbol: "no inline effect established"})

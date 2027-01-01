@@ -2,8 +2,8 @@
 from io import BytesIO
 import struct
 
-from elftools.elf.elffile import ELFFile
 from rom import ROOT
+from variables import ELFFile
 
 
 def measure(tool, file, source, expressions):

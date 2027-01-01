@@ -7,7 +7,7 @@
 #define PIF_WORDS 16
 
 /* The fill loops cover the control word at +0x3C as well as the payload.
- * See func_800C23CC, func_800CA5EC and func_800CC33C. */
+ * See controllerBuildStatusPacket, eepromQueryStatus and pakBuildStatusPacket. */
 typedef union {
     unsigned int words[PIF_WORDS];
     struct {
@@ -16,7 +16,7 @@ typedef union {
     } packet;
 } PifMemory;
 
-/* guess: the status command returns the low byte of type first. */
+/* The status reply stores the low byte of the type first. */
 typedef struct {
     unsigned char align;
     unsigned char sendSize;
@@ -41,8 +41,13 @@ typedef struct {
     unsigned char error;
 } ControllerPad;
 
-#define DMA_READ 0
-#define DMA_WRITE 1
+/* PIF command RAM control values and fill bytes. */
+#define PIF_CONTROL_NONE 0
+#define PIF_CONTROL_EXECUTE 1
+#define PIF_FILL_BYTE 0xFF
+#define PIF_SKIP_CHANNEL 0
+
+/* PIF serial bus commands stored in packet headers and gSerialPacketCommand. */
 #define COMMAND_STATUS 0
 #define COMMAND_READ 1
 #define COMMAND_READ_PAK 2
@@ -51,43 +56,60 @@ typedef struct {
 #define COMMAND_WRITE_EEPROM 5
 #define COMMAND_END 0xFE
 #define COMMAND_RESET 0xFF
-#define CHANNEL_ERROR(format) (((format).receiveSize & 0xC0) >> 4)
 
+/* Packet send/receive lengths for controller status and pad reads. */
+#define STATUS_SEND_BYTES 1
+#define STATUS_RECV_BYTES 3
+#define PAD_READ_SEND_BYTES 1
+#define PAD_READ_RECV_BYTES 4
+
+/* Bits 6..7 of receiveSize report serial channel errors. */
+#define CHANNEL_ERROR_MASK 0xC0
+#define CHANNEL_ERROR(format) (((format).receiveSize & CHANNEL_ERROR_MASK) >> 4)
+
+/* Value of ControllerStatus.type for cartridge EEPROM. */
 #define TYPE_EEPROM 0x8000
 #define EEPROM_BLOCK_COUNT 64
 #define EEPROM_BLOCK_SIZE 8
+
+/* Bits of ControllerStatus.status. */
 #define STATUS_PAK_PRESENT 1
 #define STATUS_PAK_CHANGED 2
 #define STATUS_PAK_ERROR 4
 
-extern PifMemory D_80197BD0; /* controllers */
-extern PifMemory D_80197C60; /* EEPROM */
-extern unsigned char D_80197C10; /* guess: last controller command */
-extern unsigned char D_80197C11; /* guess: number of polled controllers */
-extern OSMesgQueue D_80197C38;
-extern OSMesg D_80197C50[];
+extern PifMemory gControllerBuffer; /* controllers */
+extern PifMemory gEepromBuffer; /* EEPROM */
+extern unsigned char gSerialPacketCommand; /* COMMAND_READ or COMMAND_STATUS: still in the PIF, can be used again */
+extern unsigned char gControllerPortCount; /* number of controller ports polled per serial packet */
+extern OSMesgQueue gSerialDelayQueue;
+extern OSMesg gSerialDelayMessages[];
 
-void func_800CA810(void);
-void func_800CA860(void);
-void func_800CA8A4(void);
-int func_800CA8D0(int direction, void *buffer);
+void serialAccessInit(void);
+void serialAccessAcquire(void);
+void serialAccessRelease(void);
+int serialStartDma(int direction, void *buffer);
 
-int func_800C2100(OSMesgQueue *queue, unsigned char *present, ControllerStatus *status);
-int func_800C0F90(OSMesgQueue *queue);
-void func_800C1014(ControllerStatus *status);
-int func_800C1040(OSMesgQueue *queue);
-void func_800C1104(ControllerPad *pad);
-void func_800C11AC(void);
-void func_800C22FC(unsigned char *present, ControllerStatus *status);
-void func_800C23CC(unsigned char command);
+int controllerInit(OSMesgQueue *queue, unsigned char *present, ControllerStatus *status);
+int controllerStartQuery(OSMesgQueue *queue);
+void controllerGetStatus(ControllerStatus *status);
+int controllerStartRead(OSMesgQueue *queue);
+void controllerGetPads(ControllerPad *pad);
+void controllerBuildReadPacket(void);
+void controllerParseStatus(unsigned char *present, ControllerStatus *status);
+void controllerBuildStatusPacket(unsigned char command);
 
-int func_800C0F20(OSMesgQueue *queue);
-int func_800C0CA0(OSMesgQueue *queue, unsigned char block, unsigned char *buffer, int length);
-int func_800C0DE0(OSMesgQueue *queue, unsigned char block, unsigned char *buffer, int length);
-int func_800C9F50(OSMesgQueue *queue, unsigned char block, unsigned char *buffer);
-void func_800CA140(unsigned char block);
-int func_800CA330(OSMesgQueue *queue, unsigned char block, unsigned char *buffer);
-void func_800CA4E0(unsigned char block, unsigned char *buffer);
-int func_800CA5EC(OSMesgQueue *queue, ControllerStatus *status);
+int eepromProbe(OSMesgQueue *queue);
+int eepromRead(OSMesgQueue *queue, unsigned char block, unsigned char *buffer, int length);
+int eepromWrite(OSMesgQueue *queue, unsigned char block, unsigned char *buffer, int length);
+int eepromReadBlock(OSMesgQueue *queue, unsigned char block, unsigned char *buffer);
+void eepromBuildReadPacket(unsigned char block);
+int eepromWriteBlock(OSMesgQueue *queue, unsigned char block, unsigned char *buffer);
+void eepromBuildWritePacket(unsigned char block, unsigned char *buffer);
+int eepromQueryStatus(OSMesgQueue *queue, ControllerStatus *status);
+
+extern int serialIsBusy(void);
+int controllerSetCount(unsigned char count);
+int serialReadWordRaw(unsigned int devAddr, unsigned int *data);
+int serialWriteWordRaw(unsigned int devAddr, unsigned int data);
 
 #endif

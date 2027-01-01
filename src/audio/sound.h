@@ -3,6 +3,9 @@
 
 #include "audio.h"
 
+/* Sentinel in ALEnvelope.decayTime for an indefinite sustain. */
+#define ENVELOPE_SUSTAIN (-1)
+
 /* guess: event, envelope, player and bank layouts from dispatch, event and bank routines. */
 typedef struct {
     int attackTime;             /* 0x00 */
@@ -21,6 +24,11 @@ typedef struct {
     unsigned char flags;        /* 0x0E */
 } ALSound;
 
+/* Playback state of a sound slot (ALSoundState.state). */
+#define PLAYBACK_STOPPED   0
+#define PLAYBACK_PLAYING   1
+#define PLAYBACK_RELEASING 2
+
 typedef struct {
     Voice voice;                /* 0x00 */
     ALSound *sound;             /* 0x1C */
@@ -31,6 +39,18 @@ typedef struct {
     unsigned char pan;          /* 0x2E */
     unsigned char fxMix;        /* 0x2F */
 } ALSoundState;
+
+/* Event kinds stored in ALEvent.type. */
+#define AUDIO_EVENT_NONE   (-1) /* event queue was empty */
+#define AUDIO_EVENT_PLAY   0
+#define AUDIO_EVENT_STOP   1
+#define AUDIO_EVENT_PAN    2
+#define AUDIO_EVENT_VOLUME 3
+#define AUDIO_EVENT_PITCH  4
+#define AUDIO_EVENT_TICK   5    /* periodic player heartbeat */
+#define AUDIO_EVENT_DECAY  6    /* start envelope decay after attack */
+#define AUDIO_EVENT_END    7    /* stop and free voice after release */
+#define AUDIO_EVENT_FX_MIX 8
 
 typedef struct {
     short type;                 /* 0x00 */
@@ -70,6 +90,9 @@ typedef struct {
     Link allocList;             /* 0x08 */
     int eventCount;             /* 0x10 */
 } ALEventQueue;
+
+/* Sentinel in ALSndPlayer.target and soundPlayerAllocate when no sound slot is selected. */
+#define NO_SOUND_SLOT (-1)
 
 typedef struct {
     ALPlayer node;              /* 0x00 */
@@ -119,10 +142,29 @@ typedef struct {
     ALInstrument *instArray[1]; /* 0x0C */
 } ALBank;
 
+/* Expected revision tag ('B1') in ALBankFile.revision. */
+#define BANK_REVISION_B1 0x4231
+
 typedef struct {
     short revision;             /* 0x00 */
     short bankCount;            /* 0x02 */
     ALBank *bankArray[1];       /* 0x04 */
 } ALBankFile;
+
+extern void audioEventQueuePost(ALEventQueue *evtq, ALEvent *evt, int delta);
+void soundBankFilePatch(ALBankFile *file, unsigned char *table);
+void soundPlayerInit(ALSndPlayer *player, ALSndpConfig *config);
+void soundPlayerSelect(ALSndPlayer *player, short id);
+short soundPlayerAllocate(ALSndPlayer *player, ALSound *sound);
+void soundPlayerSetPan(ALSndPlayer *player, unsigned char pan);
+void soundPlayerSetPitch(ALSndPlayer *player, float pitch);
+void soundPlayerPlay(ALSndPlayer *player);
+void soundPlayerFree(ALSndPlayer *player, short id);
+int soundPlayerGetState(ALSndPlayer *player);
+void soundPlayerStop(ALSndPlayer *player);
+void soundPlayerSetPriority(ALSndPlayer *player, short id, unsigned char priority);
+void soundPlayerSetVolume(ALSndPlayer *player, short volume);
+void audioEventQueueInit(ALEventQueue *evtq, ALEventListItem *items, int itemCount);
+int audioEventQueueNext(ALEventQueue *evtq, ALEvent *evt);
 
 #endif

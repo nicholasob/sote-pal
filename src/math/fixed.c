@@ -3,7 +3,8 @@
 #define HIGH_HALVES 0xFFFF0000
 #define LOW_HALF 0xFFFF
 
-void func_800CB430(const Mat4 m, FixedMat4 out)
+/* Converts a floating-point 4x4 matrix into split 16.16 fixed-point format. */
+void fixedMat4FromMat4(const Mat4 m, FixedMat4 out)
 {
     int row, pair;
     int left, right;
@@ -20,7 +21,8 @@ void func_800CB430(const Mat4 m, FixedMat4 out)
     }
 }
 
-void func_800CB530(Mat4 out)
+/* Sets a 4x4 matrix to the identity matrix. */
+void mat4SetIdentity(Mat4 out)
 {
     int row, column;
 
@@ -35,15 +37,17 @@ void func_800CB530(Mat4 out)
     }
 }
 
-void func_800CB5B8(FixedMat4 out)
+/* Sets a split 16.16 fixed-point 4x4 matrix to the identity matrix. */
+void fixedMat4SetIdentity(FixedMat4 out)
 {
     Mat4 identity;
 
-    func_800CB530(identity);
-    func_800CB430(identity, out);
+    mat4SetIdentity(identity);
+    fixedMat4FromMat4(identity, out);
 }
 
-void func_800CB5E8(Mat4 out, const FixedMat4 m)
+/* Converts a split 16.16 fixed-point 4x4 matrix back to floating point. */
+void fixedMat4ToMat4(Mat4 out, const FixedMat4 m)
 {
     int row, pair;
     unsigned int left, right;

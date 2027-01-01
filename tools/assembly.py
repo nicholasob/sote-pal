@@ -8,11 +8,11 @@ import struct
 import subprocess
 
 from elftools.common.exceptions import ELFError
-from elftools.elf.elffile import ELFFile
 
 from ido_linker import link_objects
 from rom import BOOT, BUILD, ROOT
 from sections import DATA_NAME, DataObject
+from variables import ELFFile
 
 INDEX = ROOT / "docs/assembly.tsv"
 DIRECTORY = ROOT / "src/os/asm"

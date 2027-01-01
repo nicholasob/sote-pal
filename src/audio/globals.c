@@ -1,28 +1,30 @@
 #include "audio.h"
 
 /* guess: the file name. IDO places the definitions in reverse order at -O3. */
-ALGlobals *D_800E90D0 = 0;
+ALGlobals *gAudioGlobals = 0;
 
-extern void func_800C54D0(Synth *drvr);
-extern void func_800BF020(Synth *drvr, ALSynConfig *c);
+extern void synthInit(Synth *drvr, ALSynConfig *config);
 
-void func_800BE90C(ALGlobals *g, ALSynConfig *c)
+/* Registers the global audio driver instance and initializes its synthesizer. */
+void audioOpen(ALGlobals *globals, ALSynConfig *config)
 {
-    if (!D_800E90D0) {
-        D_800E90D0 = g;
-        func_800BF020(&g->drvr, c);
+    if (!gAudioGlobals) {
+        gAudioGlobals = globals;
+        synthInit(&globals->drvr, config);
     }
 }
 
-void func_800BE8D4(ALGlobals *g)
+/* Shuts down the active audio synthesizer and clears the global audio pointer. */
+void audioClose(ALGlobals *globals)
 {
-    if (D_800E90D0) {
-        func_800C54D0(&g->drvr);
-        D_800E90D0 = 0;
+    if (gAudioGlobals) {
+        synthClose(&globals->drvr);
+        gAudioGlobals = 0;
     }
 }
 
-void func_800BE8B0(Link *ln, Link *to)
+/* Inserts doubly linked node ln immediately after node to. */
+void audioLinkInsert(Link *ln, Link *to)
 {
     ln->next = to->next;
     ln->prev = to;
@@ -32,7 +34,8 @@ void func_800BE8B0(Link *ln, Link *to)
     to->next = ln;
 }
 
-void func_800BE880(Link *ln)
+/* Removes doubly linked node ln from its list. */
+void audioLinkRemove(Link *ln)
 {
     if (ln->next != 0) {
         ln->next->prev = ln->prev;

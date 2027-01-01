@@ -3,8 +3,11 @@
 
 #include "matrix.h"
 
+struct Gfx;
+struct Surface;
+
 /*
- * guess: names and record boundaries come from the loads here and from the
+ * guess: the record boundaries come from the loads here and from the
  * callers at 0x80003C88..0x80004340. No original declaration is known.
  */
 typedef struct Pose {
@@ -12,19 +15,35 @@ typedef struct Pose {
     Vec3 angles;
 } Pose;
 
+/* Values of Mesh.primitiveType */
+#define MESH_TRIANGLES 3
+#define MESH_QUADS 4
+#define MESH_STRIPS 5
+#define MESH_STRIPS_7 7         /* also triangle strips, handled identically to MESH_STRIPS */
+
 typedef struct Mesh {
-    float bounds[2][3];         /* minimum, then maximum: compared by func_80004340 */
+    float bounds[2][3];         /* 0x00, minimum, then maximum */
     short primitiveCount;       /* 0x18 */
-    short primitiveType;        /* 0x1A, func_800039A8 handles 3, 4, 5 and 7 */
-    int *stripLengths;          /* 0x1C, one per primitive for types 5 and 7 */
-    unsigned short *indices;    /* 0x20 */
+    short primitiveType;        /* 0x1A, MESH_* */
+    int *stripLengths;          /* 0x1C, one per primitive for strip types */
+    unsigned short *indices;    /* 0x20, collision vertex indices, or null */
+    struct Surface *surface;    /* 0x24 */
+    struct Gfx *list;           /* 0x28, display list */
 } Mesh;
 
+/* Values and bits of Node.type */
+#define NODE_MESHES 0x3064          /* holds Mesh parts to draw or collide */
+#define NODE_CHILDREN 0x4000        /* bit set on node types that hold child nodes */
+#define NODE_GROUP 0x5064           /* draws or visits all children */
+#define NODE_CHOICE 0x5065          /* draws only the child chosen by state.selected */
+#define NODE_TRANSFORM 0xD064       /* static transform matrix, single-buffered */
+#define NODE_MOVING 0xD065          /* one moving matrix per render bank, two banks in all */
+
 typedef struct Node {
-    unsigned short type;        /* 0x00, 0x3064 holds meshes, bit 0x4000 holds children */
-    unsigned short flags;       /* 0x02 */
-    int unk4;
-    int unk8;
+    unsigned short type;        /* 0x00, NODE_* */
+    unsigned short flags;       /* 0x02, NODE_* flags */
+    int frame;                  /* 0x04, gFrameNumber when cached display list was built */
+    struct Gfx *displayList;    /* 0x08, cached display list */
     int count;                  /* 0x0C, length of the array below */
     union {
         struct Node **children;
@@ -32,29 +51,43 @@ typedef struct Node {
     } list;                     /* 0x10 */
     union {
         float transform[4][3];  /* row 3 is the translation */
-        int selected;           /* guess: which child is shown */
+        int selected;           /* which child is shown by NODE_CHOICE */
     } state;                    /* 0x14 */
 } Node;
 
-#define NODE_TRANSFORM_CHANGED 3 /* guess: meaning of the two flag bits */
+/* Bits of Node.flags and DrawNode.flags */
+#define NODE_DIRTY_BANK_1 0x1       /* transform needs packing for bank 1 (or static transform) */
+#define NODE_DIRTY_BANK_0 0x2       /* transform needs packing for bank 0 */
+#define NODE_TRANSFORM_CHANGED (NODE_DIRTY_BANK_1 | NODE_DIRTY_BANK_0)
+#define NODE_LAYER_SHIFT 2
+#define NODE_LAYER_MASK 0xC         /* bits 2..3: draw-order layer (3 first, 0 last) */
+#define NODE_LAYER_BITS(layer) ((layer) << NODE_LAYER_SHIFT)
+#define NODE_LAYER(node) (((node)->flags & NODE_LAYER_MASK) >> NODE_LAYER_SHIFT)
+#define NODE_VISIBLE 0xFF00         /* a nonzero high byte allows drawing */
 
-void func_8001134C(Node *node, float x, float y, float z);
-void func_80011378(Node *node, const Mat4 m);
-void func_800113E8(const Node *node, Mat4 m);
-void func_80011468(const Node *node, Mat4 m);
-void func_800114E8(Node *node, int selected);
-int func_800114F0(const Node *node);
-int func_800114F8(const Node *node);
-int func_80011500(const Node *node);
-Node *func_80011508(const Node *node, int index);
-int func_80011530(const Mesh *mesh);
-int func_80011538(const Mesh *mesh);
-int *func_80011540(const Mesh *mesh);
-void func_80011548(const Mesh *mesh, int set, void **vertices, unsigned short **indices);
-void func_80011574(const Mesh *mesh, float bounds[2][3]);
-int func_800115A8(const Node *node);
-Mesh *func_800115B0(const Node *node, int index);
-short func_8001193C(Node *node, int index, int value, int unused3, int unused4);
-short func_80011970(const Node *node, int index);
+void nodeSetPosition(Node *node, float x, float y, float z);
+void nodeSetMatrix(Node *node, const Mat4 m);
+void nodeGetMatrix(const Node *node, Mat4 m);
+void nodeCopyMatrix(const Node *node, Mat4 m);
+void nodeSelect(Node *node, int selected);
+int nodeGetSelected(const Node *node);
+int nodeGetType(const Node *node);
+int nodeCountChildren(const Node *node);
+Node *nodeGetChild(const Node *node, int index);
+int meshGetPrimitiveCount(const Mesh *mesh);
+int meshGetPrimitiveType(const Mesh *mesh);
+int *meshGetStripLengths(const Mesh *mesh);
+void meshGetVertices(const Mesh *mesh, int set, void **vertices, unsigned short **indices);
+void meshGetBounds(const Mesh *mesh, float bounds[2][3]);
+int nodeCountMeshes(const Node *node);
+Mesh *nodeGetMesh(const Node *node, int index);
+short nodeSetVisible(Node *node, int index, int value, int unused3, int unused4);
+short nodeGetVisible(const Node *node, int index);
+
+/* value of nodeSetVisible */
+#define NODE_HIDDEN 0
+#define NODE_SHOWN 0xFFFF
+#define SHOW_NODE(node) nodeSetVisible(node, 0, NODE_SHOWN, 0, 0)
+#define HIDE_NODE(node) nodeSetVisible(node, 0, NODE_HIDDEN, 0, 0)
 
 #endif

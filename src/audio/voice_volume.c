@@ -2,22 +2,23 @@
 
 /* guess: file name. PAL has padding in front of this function, so it starts a unit of its own. */
 
-void func_800C82A0(ALSynth *synth, Voice *v, short volume, int t)
+/* Queues a volume ramp to volume over micros microseconds on the voice. */
+void synthVoiceSetVolume(ALSynth *synth, Voice *voice, short volume, int micros)
 {
     ALParam *update;
-    ALFilter *f;
+    ALFilter *knob;
 
-    if (v->pvoice) {
-        update = func_800BED60();
+    if (voice->pvoice) {
+        update = synthAllocateUpdate();
         if (!update) {
             return;
         }
-        update->delta = synth->paramSamples + v->pvoice->offset;
+        update->sampleTime = synth->paramSamples + voice->pvoice->offset;
         update->type = AL_FILTER_SET_VOLUME;
         update->data.i = volume;
-        update->moredata.i = func_800BEC58(synth, t);
+        update->moredata.i = synthTimeToAlignedSamples(synth, micros);
         update->next = 0;
-        f = v->pvoice->channelKnob;
-        (*f->setParam)(f, AL_FILTER_ADD_UPDATE, update);
+        knob = voice->pvoice->channelKnob;
+        (*knob->setParam)(knob, AL_FILTER_ADD_UPDATE, update);
     }
 }

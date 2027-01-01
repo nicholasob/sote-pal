@@ -6,9 +6,9 @@
 .text
 .set noreorder
 .set noat
-.globl func_800C2010
-.ent func_800C2010
-func_800C2010:
+.globl cacheWriteBackData
+.ent cacheWriteBackData
+cacheWriteBackData:
     blez    a1, done
      nop
     addiu   t3, zero, DCACHE_SIZE
@@ -44,4 +44,4 @@ next_index:
      addiu  t0, t0, DLINE
     jr      ra
      nop
-.end func_800C2010
+.end cacheWriteBackData

@@ -32,7 +32,7 @@ SIZES = {
 }
 
 OFFSETS = {
-    "ALPlayer": {"clientData": 0x04, "handler": 0x08, "samplesLeft": 0x10},
+    "ALPlayer": {"clientData": 0x04, "handler": 0x08, "nextSample": 0x10},
     "ALFilter": {"setParam": 0x08, "inp": 0x0C, "type": 0x10},
     "ALParam": {"data": 0x0C, "moredata": 0x10, "samples": 0x14, "wave": 0x18},
     "ALLoadFilter": {"table": 0x28, "dma": 0x30, "memin": 0x44},

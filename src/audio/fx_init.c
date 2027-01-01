@@ -1,119 +1,121 @@
 #include "fx.h"
 
 /* Each preset starts with the section count and delay buffer length.
- * The eight integers per section follow the read order in func_800C5930. */
+ * The eight integers per section follow the read order in audioEffectInit. */
 #define FX_SECTION(in, out, fb, ff, gain, rsinc, rsgain, fc) \
     (in), (out), (fb), (ff), (gain), (rsinc), (rsgain), (fc)
 
-int D_800E9B10[26] = {
+int gEffectSmallRoomParameters[26] = {
     3, 4000,
     FX_SECTION(   0, 2160,  9830, -9830,     0,    0,   0,     0),
     FX_SECTION( 760, 1520,  3276, -3276, 16383,    0,   0,     0),
     FX_SECTION(   0, 2400,  5000,     0,     0,    0,   0, 20480),
 };
-int D_800E9B78[34] = {
+int gEffectBigRoomParameters[34] = {
     4, 4000,
     FX_SECTION(   0, 2640,  9830, -9830,     0,    0,   0,     0),
     FX_SECTION( 880, 2160,  3276, -3276, 16383,    0,   0,     0),
     FX_SECTION(2640, 3640,  3276, -3276, 16383,    0,   0,     0),
     FX_SECTION(   0, 3760,  8000,     0,     0,    0,   0, 20480),
 };
-int D_800E9C00[10] = {
+int gEffectEchoParameters[10] = {
     1, 8000,
     FX_SECTION(   0, 7160, 12000,     0, 32767,    0,   0,     0),
 };
-int D_800E9C28[10] = {
+int gEffectChorusParameters[10] = {
     1, 800,
     FX_SECTION(   0,  200, 16384,     0, 32767, 7600, 700,     0),
 };
-int D_800E9C50[10] = {
+int gEffectFlangeParameters[10] = {
     1, 800,
     FX_SECTION(   0,  200,     0, 24575, 32767,  380, 500,     0),
 };
 /* The default reads just the header. */
-int D_800E9C78[2] = { 0, 0 };
+int gEffectEmptyParameters[2] = { 0, 0 };
 
 #undef FX_SECTION
 
-void func_800C5930(ALFx *r, ALSynConfig *c, ALHeap *hp)
+/* Initializes an audio effect filter, allocating its delay line, sections, modulators and low-pass filters. */
+void audioEffectInit(ALFx *fx, ALSynConfig *config, ALHeap *heap)
 {
     unsigned short i;
     unsigned short j;
-    unsigned short p;
-    int *param = 0;
-    ALFilter *f = (ALFilter *)r;
+    unsigned short paramIndex;
+    int *params = 0;
+    ALFilter *filter = (ALFilter *)fx;
 
-    func_800CCEA0(f, 0, func_800CD770, 5);
-    f->handler = func_800CD788;
-    r->paramHdl = func_800CD558;
+    audioFilterInit(filter, 0, audioEffectSetParameter, AUDIO_FILTER_EFFECT);
+    filter->handler = audioEffectRender;
+    fx->paramHdl = audioEffectSetSection;
 
-    switch (c->fxType) {
+    switch (config->fxType) {
         case AL_FX_SMALLROOM:
-            param = D_800E9B10;
+            params = gEffectSmallRoomParameters;
             break;
         case AL_FX_BIGROOM:
-            param = D_800E9B78;
+            params = gEffectBigRoomParameters;
             break;
         case AL_FX_ECHO:
-            param = D_800E9C00;
+            params = gEffectEchoParameters;
             break;
         case AL_FX_CHORUS:
-            param = D_800E9C28;
+            params = gEffectChorusParameters;
             break;
         case AL_FX_FLANGE:
-            param = D_800E9C50;
+            params = gEffectFlangeParameters;
             break;
         case AL_FX_CUSTOM:
-            param = c->params;
+            params = config->params;
             break;
         default:
-            param = D_800E9C78;
+            params = gEffectEmptyParameters;
             break;
     }
 
-    p = 0;
-    r->section_count = param[p++];
-    r->length = param[p++];
+    paramIndex = 0;
+    fx->section_count = params[paramIndex++];
+    fx->length = params[paramIndex++];
 
-    r->delay = func_800BE820(0, 0, hp, r->section_count, sizeof(ALDelay));
-    r->base = func_800BE820(0, 0, hp, r->length, sizeof(short));
-    r->input = r->base;
+    fx->delay = audioHeapAllocate(0, 0, heap, fx->section_count, sizeof(ALDelay));
+    fx->base = audioHeapAllocate(0, 0, heap, fx->length, sizeof(short));
+    fx->input = fx->base;
 
-    for (j = 0; j < r->length; j++) {
-        r->base[j] = 0;
+    for (j = 0; j < fx->length; j++) {
+        fx->base[j] = 0;
     }
 
-    for (i = 0; i < r->section_count; i++) {
-        ALDelay *d = &r->delay[i];
-        d->input = param[p++];
-        d->output = param[p++];
-        d->fbcoef = param[p++];
-        d->ffcoef = param[p++];
-        d->gain = param[p++];
+    /* Configure each delay section and allocate optional modulator and low-pass state. */
+    for (i = 0; i < fx->section_count; i++) {
+        ALDelay *delay = &fx->delay[i];
+        delay->input = params[paramIndex++];
+        delay->output = params[paramIndex++];
+        delay->fbcoef = params[paramIndex++];
+        delay->ffcoef = params[paramIndex++];
+        delay->gain = params[paramIndex++];
 
-        if (param[p]) {
-            d->rsinc = (float)param[p++] / 16777215.0f;
-            d->rsgain = ((float)param[p++] / 173123.404906676) * (d->output - d->input);
-            d->rsval = 1.0f;
-            d->rsdelta = 0;
-            d->rs = func_800BE820(0, 0, hp, 1, sizeof(ALResampler));
-            d->rs->state = func_800BE820(0, 0, hp, 1, 0x20);
-            d->rs->delta = 0.0f;
-            d->rs->first = 1;
+        if (params[paramIndex]) {
+            delay->rsinc = (float)params[paramIndex++] / 16777215.0f;
+            delay->rsgain = ((float)params[paramIndex++] / 173123.404906676) * (delay->output - delay->input);
+            delay->rsval = 1.0f;
+            delay->rsdelta = 0;
+            delay->rs = audioHeapAllocate(0, 0, heap, 1, sizeof(ALResampler));
+            delay->rs->state = audioHeapAllocate(0, 0, heap, 1, RESAMPLE_STATE_BYTES);
+            delay->rs->delta = 0.0f;
+            delay->rs->first = A_INIT;
         } else {
-            d->rs = 0;
-            p++;
-            p++;
+            delay->rs = 0;
+            paramIndex++;
+            paramIndex++;
         }
 
-        if (param[p]) {
-            d->lp = func_800BE820(0, 0, hp, 1, sizeof(ALLowPass));
-            d->lp->fstate = func_800BE820(0, 0, hp, 1, 8);
-            d->lp->fc = param[p++];
-            func_800C5890(d->lp);
+        if (params[paramIndex]) {
+            delay->lp = audioHeapAllocate(0, 0, heap, 1, sizeof(ALLowPass));
+            delay->lp->fstate = audioHeapAllocate(0, 0, heap, 1, LOWPASS_STATE_BYTES);
+            delay->lp->fc = params[paramIndex++];
+            audioLowPassInit(delay->lp);
         } else {
-            d->lp = 0;
-            p++;
+            delay->lp = 0;
+            paramIndex++;
         }
     }
 }

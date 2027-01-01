@@ -11,20 +11,14 @@ typedef struct PlowMessage {
     float strength;             /* 0x0C */
 } PlowMessage;
 
-typedef struct MissileMessage {
-    int kind;                   /* 'prox' or 'SKIP' */
-    float distance;             /* 0x04, how far to skip */
-    int sender;                 /* 0x08, 'Misl' */
-} MissileMessage;
-
 /*
  * guess: one message buffer for these impacts. The missile sends both
  * 'prox' and 'shot' from one address. The direction of a shot uses the
- * last word. The drone at 0x80028A3C handles 'plow', 'prox' and 'shot'.
+ * last word. asteroidReceive (0x80028A3C) handles 'plow', 'prox' and 'shot'.
  */
 typedef union ImpactMessage {
     PlowMessage plow;
-    MissileMessage proximity;
+    BlastMessage blast;
     DirectedShot shot;
 } ImpactMessage;
 

@@ -14,16 +14,22 @@ typedef struct OSTimer_s {
     OSMesg message;
 } OSTimer;
 
-extern unsigned long long D_800E90F0; /* counter rate in Hz */
-#define USEC_TO_CYCLES(usec) ((unsigned long long)(usec) * D_800E90F0 / 1000000ULL)
+extern unsigned long long gCounterRate; /* counter rate in Hz */
+#define USEC_TO_CYCLES(usec) ((unsigned long long)(usec) * gCounterRate / 1000000ULL)
 
-extern OSTimer *D_800E9E90; /* guess: head of the timer list */
-int func_800CA250(OSTimer *timer, unsigned long long value, unsigned long long interval,
-                  OSMesgQueue *queue, OSMesg message);
-void func_800CACE0(void);
-void func_800CAD6C(void);
-void func_800CAEE4(unsigned long long delay);
-unsigned long long func_800CAF58(OSTimer *timer);
-unsigned long long func_800CB6A0(void);
+extern OSTimer *gTimerList; /* head of the circular active timer list */
+int timerStart(OSTimer *timer, unsigned long long value, unsigned long long interval,
+               OSMesgQueue *queue, OSMesg message);
+void timerInit(void);
+void timerUpdate(void);
+void timerArm(unsigned long long delay);
+unsigned long long timerInsert(OSTimer *timer);
+unsigned long long timerGetTime(void);
+void systemInit(void);
+
+extern unsigned long long gTimerBaseTime;
+extern unsigned int gTimerBaseCount;
+extern int gResetRequested;            /* reset already requested */
+extern unsigned int gRetraceCount;
 
 #endif

@@ -1,136 +1,144 @@
 #include "debug_io.h"
+#include "processor.h"
 
-int D_800E9EB0 = 0; /* guess: RDB command receive state */
-int D_800E9EB4 = 0; /* guess: write offset into D_80197D60 */
-int D_800E9EB8 = 0; /* guess: remaining bytes for current RDB command */
+int gDebugReceiveState = DEBUG_STATE_IDLE; /* RDB command receive state */
+int gDebugCommandOffset = 0;               /* write offset into gDebugCommandBuffer */
+int gDebugCommandRemaining = 0;            /* remaining bytes for current RDB command */
 /* guess: one input buffer occupies the space between the 64-byte
  * controller packet and the debug thread. The command reader uses
  * nine bytes. A shorter buffer and other unused storage also fit. */
-unsigned char D_80197D60[256];
-OSThread D_80197E60; /* guess: saved thread context for debug interrupts */
+unsigned char gDebugCommandBuffer[256];
+OSThread gDebugContext;                    /* saved thread context for debug interrupts */
 
-void func_800CC7F0(unsigned int k, unsigned char *s)
+/* Encodes a 32-bit unsigned integer into four big-endian bytes. */
+void debugPackWord(unsigned int value, unsigned char *out)
 {
-    s[0] = (k >> 24) & 0xFF;
-    s[1] = (k >> 16) & 0xFF;
-    s[2] = (k >> 8) & 0xFF;
-    s[3] = k & 0xFF;
+    out[0] = (value >> 24) & 0xFF;
+    out[1] = (value >> 16) & 0xFF;
+    out[2] = (value >> 8) & 0xFF;
+    out[3] = value & 0xFF;
 }
 
-unsigned int func_800CC820(unsigned char *s)
+/* Decodes four big-endian bytes into a 32-bit unsigned integer. */
+unsigned int debugUnpackWord(unsigned char *bytes)
 {
-    unsigned int k;
+    unsigned int value;
 
-    k = (s[0] & 0xFF) << 24;
-    k |= (s[1] & 0xFF) << 16;
-    k |= (s[2] & 0xFF) << 8;
-    k |= (s[3] & 0xFF);
-    return k;
+    value = (bytes[0] & 0xFF) << 24;
+    value |= (bytes[1] & 0xFF) << 16;
+    value |= (bytes[2] & 0xFF) << 8;
+    value |= (bytes[3] & 0xFF);
+    return value;
 }
 
-void func_800CC878(unsigned char *s, int n)
+/* Sends 1 to 3 reply bytes as a type-2 debug packet and waits for write acknowledgement. */
+void debugReplyChunk(unsigned char *data, int count)
 {
-    RdbPacket pkt;
+    RdbPacket packet;
     int i;
 
-    pkt.type = 2;
-    pkt.length = n;
-    for (i = 0; i < n; i++) {
-        pkt.buf[i] = s[i];
+    packet.type = DEBUG_PACKET_REPLY;
+    packet.length = count;
+    for (i = 0; i < count; i++) {
+        packet.buf[i] = data[i];
     }
-    RDB_BASE_REG = *(unsigned int *)&pkt;
-    while (!(func_800CEC60() & CAUSE_IP6)) {
+    RDB_BASE_REG = *(unsigned int *)&packet;
+    while (!(cpuGetCause() & DEBUG_WRITE_PENDING)) {
         ;
     }
     RDB_WRITE_INTR_REG = 0;
 }
 
-void func_800CC938(unsigned char *s, int n)
+/* Sends count bytes to the debug host in 3-byte reply packets. */
+void debugReplyBytes(unsigned char *data, int count)
 {
     int i;
     int end;
-    int rem;
+    int remainder;
 
-    if (!D_800E9EC4) {
-        while (!(func_800CEC60() & CAUSE_IP6)) {
+    if (!gDebugPortFree) {
+        while (!(cpuGetCause() & DEBUG_WRITE_PENDING)) {
             ;
         }
         RDB_WRITE_INTR_REG = 0;
-        D_800E9EC4 = 1;
+        gDebugPortFree = 1;
     }
-    rem = n % 3;
-    end = n - rem;
-    for (i = 0; i < end; i += 3) {
-        func_800CC878(&s[i], 3);
+    remainder = count % DEBUG_PACKET_MAX_BYTES;
+    end = count - remainder;
+    for (i = 0; i < end; i += DEBUG_PACKET_MAX_BYTES) {
+        debugReplyChunk(&data[i], DEBUG_PACKET_MAX_BYTES);
     }
-    if (rem > 0) {
-        func_800CC878(&s[end], rem);
+    if (remainder > 0) {
+        debugReplyChunk(&data[end], remainder);
     }
 }
 
-void func_800CCA10(void)
+/* Handles debug command 1 by sending the requested memory range to the host. */
+void debugSendMemory(void)
 {
     unsigned char *addr;
     unsigned int len;
 
-    addr = (unsigned char *)func_800CC820(&D_80197D60[1]);
-    len = func_800CC820(&D_80197D60[5]);
-    func_800CC938(addr, len);
+    addr = (unsigned char *)debugUnpackWord(&gDebugCommandBuffer[1]);
+    len = debugUnpackWord(&gDebugCommandBuffer[5]);
+    debugReplyBytes(addr, len);
 }
 
-void func_800CCA5C(void)
+/* Handles debug command 2 by sending the saved interrupt register context to the host. */
+void debugSendRegisters(void)
 {
-    func_800CC938((unsigned char *)&D_80197E60.at, 0x190);
+    debugReplyBytes((unsigned char *)&gDebugContext.at, DEBUG_REGISTER_DUMP_SIZE);
 }
 
-void func_800CCA88(unsigned int p)
+/* Receives an incoming debug packet word and dispatches memory or register read commands. */
+void debugReceivePacket(unsigned int rawPacket)
 {
     unsigned int i;
-    RdbPacket pkt;
+    RdbPacket packet;
 
-    *(unsigned int *)&pkt = p;
-    for (i = 0; i < pkt.length; i++) {
-        D_80197D60[D_800E9EB4++] = pkt.buf[i];
+    *(unsigned int *)&packet = rawPacket;
+    for (i = 0; i < packet.length; i++) {
+        gDebugCommandBuffer[gDebugCommandOffset++] = packet.buf[i];
     }
-    D_800E9EB8 -= pkt.length;
-    switch (D_800E9EB0) {
-        case 0:
-            switch (pkt.buf[0]) {
-                case 1:
-                    D_800E9EB0 = 1;
-                    D_800E9EB8 = 9 - pkt.length;
+    gDebugCommandRemaining -= packet.length;
+    switch (gDebugReceiveState) {
+        case DEBUG_STATE_IDLE:
+            switch (packet.buf[0]) {
+                case DEBUG_CMD_READ_MEM:
+                    gDebugReceiveState = DEBUG_STATE_READ_MEM;
+                    gDebugCommandRemaining = DEBUG_READ_MEM_CMD_LEN - packet.length;
                     break;
-                case 2:
-                    func_800CCA5C();
-                    D_800E9EB0 = 0;
-                    D_800E9EB4 = 0;
-                    D_800E9EB8 = 0;
+                case DEBUG_CMD_READ_REGS:
+                    debugSendRegisters();
+                    gDebugReceiveState = DEBUG_STATE_IDLE;
+                    gDebugCommandOffset = 0;
+                    gDebugCommandRemaining = 0;
                     break;
                 default:
-                    D_800E9EB0 = 0;
-                    D_800E9EB4 = 0;
-                    D_800E9EB8 = 0;
+                    gDebugReceiveState = DEBUG_STATE_IDLE;
+                    gDebugCommandOffset = 0;
+                    gDebugCommandRemaining = 0;
                     break;
             }
             break;
-        case 1:
-            if (D_800E9EB8 <= 0) {
-                if (D_80197D60[0] == 1) {
-                    func_800CCA10();
-                    D_800E9EB0 = 0;
-                    D_800E9EB4 = 0;
-                    D_800E9EB8 = 0;
+        case DEBUG_STATE_READ_MEM:
+            if (gDebugCommandRemaining <= 0) {
+                if (gDebugCommandBuffer[0] == DEBUG_CMD_READ_MEM) {
+                    debugSendMemory();
+                    gDebugReceiveState = DEBUG_STATE_IDLE;
+                    gDebugCommandOffset = 0;
+                    gDebugCommandRemaining = 0;
                 } else {
-                    D_800E9EB0 = 0;
-                    D_800E9EB4 = 0;
-                    D_800E9EB8 = 0;
+                    gDebugReceiveState = DEBUG_STATE_IDLE;
+                    gDebugCommandOffset = 0;
+                    gDebugCommandRemaining = 0;
                 }
             }
             break;
         default:
-            D_800E9EB0 = 0;
-            D_800E9EB4 = 0;
-            D_800E9EB8 = 0;
+            gDebugReceiveState = DEBUG_STATE_IDLE;
+            gDebugCommandOffset = 0;
+            gDebugCommandRemaining = 0;
             break;
     }
 }

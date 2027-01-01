@@ -23,6 +23,18 @@ Check exactly what you intend to share. A source archive has no Git history to i
 4. Use `python tools/check.py --show ITEM` for the first difference. For changes to tables and file boundaries also run `make link`. Include a regression case for a verifier change.
 5. For a matching change, run `make`, `make verify` and `make controls` with your own inputs. Include a short account of the change, tested host, command results and any remaining uncertainty.
 
+## Names
+
+Nobody here knows the original names. The names in the source describe what the code does. [docs/items.tsv](docs/items.tsv) holds the name of each function in its last column, and [docs/variables.tsv](docs/variables.tsv) the names of the variables. The other tables, the research notes, the tests and the messages use the address forms `func_XXXXXXXX` and `D_XXXXXXXX`, which never change.
+
+- A function starts with its subject, for example `doorUpdate` or `soundPlayAt`. A variable shared by several functions starts with `g`, for example `gLives`. Types use PascalCase and constants UPPER_CASE.
+- Say what the code shows. If it only suggests something, write `guess:` into the comment. If you cannot tell, keep the address form. That a name is ours needs no mark, all of them are.
+- Choose your own words. Do not copy names from an SDK, from leaked source or from another project. The well-known short names of a few library types and graphics commands, such as `OSMesgQueue` and `G_ENDDL`, were here from the start and stay.
+- What several files use is declared once, in the header of the part it belongs to. A file includes only the headers whose names it uses. [docs/source.md](docs/source.md) shows which file holds what.
+- Give a number a name if it means something, for example a state, an area or a message. The same number in another role gets a name of its own. A plain amount stays a number.
+- To name a variable, change every use in `src/` and add its row to `docs/variables.tsv`. To rename a function, change every use and the `symbol` column. The tests quote the source by address, so they need no change.
+- Keep statements, operands and the order of local variables as they are. IDO's output depends on them. Run `make check` afterwards.
+
 ## Report a build issue
 
 Include the operating system, Python version, command, first error and whether the input digest matched. Remove private paths and personal details. A small synthetic reproducer is ideal. See [the build guide](docs/build.md) and [verification guide](docs/verification.md) for details.

@@ -36,7 +36,7 @@ EXECUTED_CODE = {
 ROUTINES = EXECUTED_CODE | {0x800147C4, 0x800C0690, 0x800C12A0, 0x8001C244, REMOVE_THREAD}
 CPU = {DISABLE, RESTORE, GET_COUNT, SET_COMPARE, WRITEBACK, INVALIDATE}
 
-NO_PORT0 = 0x800D5BAC           # int D_800D5BAC (src/pak_labels.c .data, initial 0)
+NO_PORT0 = 0x800D5BAC           # int D_800D5BAC (src/pak_screen.c .data, initial 0)
 PAD_OK_FLAG = 0x800D3EE8        # signed char D_800D3EE8 (src/pause_state.c .data, initial 1)
 PACKED_FLAG = 0x800D5B80        # int D_800D5B80 (src/resource_load.c .data)
 VIDEO_CALLED = 0x800D5C1C       # static int called (src/screen_size.c .data)

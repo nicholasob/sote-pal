@@ -46,6 +46,6 @@ void cpuOverflow(void);
 #define MI_INTR_MASK_REG (*(volatile unsigned int *)0xA430000C)
 
 /* 64 clear/set command words for MI_INTR_MASK_REG (defined in processor.c). */
-extern const unsigned short D_800EF020[64];
+extern const unsigned short gInterruptMaskCommands[64];
 
 #endif

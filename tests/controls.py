@@ -8,6 +8,7 @@ import struct
 import tempfile
 
 from rom import ROOT, BUILD, BOOT, MAIN
+from quotes import addressed, named
 from geometry import exercise
 from controller import exercise as exercise_controller
 from resources import exercise as exercise_resources
@@ -110,7 +111,7 @@ CASES = [
     ("func_80040478", "unsigned char unused280[32];", "", ""),
     ("func_80040478", "unsigned char unused264[4];", "", ""),
     # Remove just the condition. An empty compound statement remains, with no side effects.
-    ("func_8004A1B0", "else if (tasks->unkEC <= tasks->goalDistance) {", "{", ""),
+    ("func_8004A1B0", "else if (tasks->flatDistance <= tasks->goalRadius) {", "{", ""),
     ("func_80086C68", "if (state == GUN_SEARCH) {", "{", ""),
     ("func_8003E168", "if (highDistance >= 0.0f) {", "{", ""),
     ("func_800B20C0", "if (hitActor != 0) {", "{", ""),
@@ -124,10 +125,10 @@ CASES = [
     ("func_80084860", "if ((*waypoint)[0] == position[0] && (*waypoint)[1] == position[1]) {", "{", ""),
     ("func_80084860", "if (distance < probe->reach)", "if (distance <= probe->reach)", ""),
     ("func_80084860", "probe->place = nextPlace", "probe->place = place", ""),
-    ("func_80019120", "IDLE_STACK_SIZE, 10", "IDLE_STACK_SIZE, 11", ""),
+    ("func_80019120", "IDLE_STACK_SIZE, PRIORITY_MAIN", "IDLE_STACK_SIZE, PRIORITY_MAIN + 1", ""),
     ("func_800191BC", "D_800D5B60 == 0", "D_800D5B60 != 0", ""),
-    ("func_800C0690", "pifdata | 8", "pifdata | 4", ""),
-    ("func_800C1650", "func_800C0950(7,", "func_800C0950(6,", ""),
+    ("func_800C0690", "pifdata | PIF_BOOT_TERMINATE", "pifdata | 4", ""),
+    ("func_800C1650", "func_800C0950(EVENT_VI,", "func_800C0950(EVENT_AI,", ""),
     ("func_8001972C", "if (size > 0) {", "if (size > 1) {", ""),
     ("func_80019CF0", "index >= count", "index > count", ""),
     ("func_80019CF0", "(count + index) * 4 + 0x14", "(count + index) * 4 + 0x10", ""),
@@ -135,11 +136,11 @@ CASES = [
     ("func_800C1C80", "func_800CB160();", "", ""),
     ("func_800CB160", "if (!D_800E9EA0)", "if (D_800E9EA0)", ""),
     ("func_800C99E0", "D_80000308 | address", "0x10000000 | address", ""),
-    ("func_800C99E0", "status & STATUS_BUSY", "status & 1", ""),
+    ("func_800C99E0", "status & CART_BUSY", "status & 1", ""),
     ("func_80014550", "found = i;", "found = i + 1;", ""),
     ("func_800147C4", "D_800D3F38 = CHEAT_COUNT - 1;", "D_800D3F38 = CHEAT_COUNT - 2;", ""),
     ("func_800147C4", "D_800DDE34 = (D_800D402C > 0.5)", "D_800DDE34 = (D_800D402C >= 0.5)", ""),
-    ("func_800147C4", "D_800D3EEC < 1", "D_800D3EEC < 0", ""),
+    ("func_800147C4", "D_800D3EEC < PAUSE_QUIT_NO", "D_800D3EEC < PAUSE_RESUME", ""),
     ("func_80013F84", "i < sizeof(D_800D3FC4)", "i < sizeof(D_800D3FC4) - 1", ""),
     ("func_8000D830", "D_800D3E70 = &D_800D3908", "D_800D3E70 = &D_800D33D0", ""),
     ("func_8000D948", "stepS = 1024.0f / scaleX", "stepS = 512.0f / scaleX", ""),
@@ -148,26 +149,26 @@ CASES = [
     ("func_8003B95C", "D_800DE150 = MENU_OPTION_ROWS - 1", "D_800DE150 = OPTION_ROWS - 1", ""),
     ("func_800147C4", "D_800DE150 = OPTION_ROWS - 1", "D_800DE150 = MENU_OPTION_ROWS - 1", ""),
     ("func_8003B95C", "OPTION_OF_LINE >= 15", "OPTION_OF_LINE >= 16", ""),
-    ("func_8003CFDC", "D_800DE2B8 = D_800DE280;", "D_800DE2B8 = 0;", ""),
-    ("func_8001B2E8", "if (!streamType)", "if (streamType < 0)", ""),
+    ("func_8003CFDC", "D_800DE2B8 = D_800DE280;", "D_800DE2B8 = MENU_PAGE_TITLE;", ""),
+    ("func_8001B2E8", "if (!D_8018BD5C)", "if (D_8018BD5C < 0)", ""),
     ("func_8001B2E8", "if (!D_8013E4E6)", "if (D_8013E4E6)", ""),
     ("func_8001B1B4", "window += WINDOW;", "window += WINDOW - 1;", ""),
     ("func_80061860", "step->value.limit < dolly->time", "step->value.limit <= dolly->time", ""),
-    ("func_80061860", "distance < step->value.limit", "distance <= step->value.limit", ""),
-    ("func_80061860", "distance > step->value.limit", "distance >= step->value.limit", ""),
+    ("func_80061860", "distanceSquared < step->value.limit", "distanceSquared <= step->value.limit", ""),
+    ("func_80061860", "distanceSquared > step->value.limit", "distanceSquared >= step->value.limit", ""),
     ("func_80061860", "dolly->step = step->number;", "dolly->step = step->number + 1;", ""),
     ("func_80061860", "dolly->flags & DOLLY_STEPS", "dolly->flags & DOLLY_OFF", ""),
     ("func_8000987C", "D_800D1380[index].active = 1;", "D_800D1380[index].active = 2;", ""),
-    ("func_80028610", "drone->number = -1;", "drone->number = -2;", ""),
-    ("func_80028610", "drone->strength = 25;", "drone->strength = 24;", ""),
+    ("func_80028610", "asteroid->pathPoint = -1;", "asteroid->pathPoint = -2;", ""),
+    ("func_80028610", "asteroid->strength = 25;", "asteroid->strength = 24;", ""),
     ("func_8005B148", "COPY3(turret->viewPose.angles, turret->pose.angles);", "COPY3(turret->gun[0], turret->pose.angles);", ""),
-    ("func_80028A3C", "drone->number = ((TurretMessage *)message)->value.number;", "drone->number = message->kind;", ""),
-    ("func_80028A3C", "case MSG_KKIL:\n        drone->active = 0;", "case MSG_KKIL:\n        drone->type = 0;", ""),
+    ("func_80028A3C", "asteroid->pathPoint = ((TurretMessage *)message)->value.number;", "asteroid->pathPoint = message->shot.hit.kind;", ""),
+    ("func_80028A3C", "case MESSAGE_PATH_PASSED:\n        asteroid->active = 0;", "case MESSAGE_PATH_PASSED:\n        asteroid->type = 0;", ""),
     ("func_8009D33C", "ship->turret->path.points[0]", "ship->turret->path.points[1]", ""),
-    ("func_8009D33C", "((DroneCheck *)message)->pathPoint", "((short *)message)[5]", ""),
+    ("func_8009D33C", "((AsteroidCheckMessage *)message)->pathPoint", "((short *)message)[5]", ""),
     ("func_80011DB4", "D_80114048.handler = func_8005B148;", "D_80114048.handler = func_80028A3C;", ""),
-    ("func_80011DB4", "MOVE_LIST('Stft', D_80114288, D_801142B0);", "MOVE_LIST('Stft', D_80114288, D_80114190);", ""),
-    ("func_80087060", "'Trip'", "'trip'", ""),
+    ("func_80011DB4", "MOVE_LIST(KIND_SHIP, D_80114288, D_801142B0);", "MOVE_LIST(KIND_SHIP, D_80114288, D_80114190);", ""),
+    ("func_80087060", "MESSAGE_TRIP", "'trip'", ""),
     ("func_800870E8", ">= CABLE_POINTS", "> CABLE_POINTS", ""),
     ("func_800870E8", "D_800E2F0C += direction", "D_800E2F0C -= direction", ""),
     ("func_800870E8", "* 0.5;", "* 0.25;", ""),
@@ -176,12 +177,12 @@ CASES = [
     ("func_8001C244", "width * height > D_800D5C08", "width * height >= D_800D5C08", ""),
     ("func_8001C2F0", "func_800C3140(FEATURE_DIVOT_ON);", "func_800C3140(FEATURE_DIVOT_OFF);", ""),
     ("func_8001C2F0", "depth >> 3)", "depth >> 2)", ""),
-    ("func_8009D33C", "D_800E2FB0 < FIGHTER_RADAR_LIMIT", "D_800E2FB0 < FIGHTER_RADAR_LIMIT - 1", ""),
+    ("func_8009D33C", "D_800E2FB0 < SHIP_RADAR_LIMIT", "D_800E2FB0 < SHIP_RADAR_LIMIT - 1", ""),
     ("func_8009D33C", "D_8018FB38[i].distSq > maxDist", "D_8018FB38[i].distSq >= maxDist", ""),
     ("func_8009D33C", "target->distSq < maxDist", "target->distSq <= maxDist", ""),
     ("func_8009271C", "D_800E2C74 < PINGS", "D_800E2C74 < PINGS - 1", ""),
     ("func_8001C548", "mat4Transform4(weight, power, D_800D5C64);", "mat4Transform4(weight, power, D_800D5CA4);", ""),
-    ("func_8001CDC8", "mat4SetRow3(out, 1, curve.tangent);", "mat4SetRow3(out, 2, curve.tangent);", ""),
+    ("func_8001CDC8", "mat4SetRowVec3(out, 1, curve.tangent);", "mat4SetRowVec3(out, 2, curve.tangent);", ""),
     ("func_8001CDC8", "CURVE_TANGENT, 0.001f, follower->points", "CURVE_TANGENT, 0.999f, follower->points", ""),
     ("func_8001A2F4", "slotWord = i * fileWords;", "slotWord = index * fileWords;", ""),
     ("func_80034B7C", "block->low[1] + block->low[1]", "block->low[1] + block->high[1]", ""),
@@ -204,32 +205,33 @@ CASES = [
     ("vec3Add", "vec3Add(", "otherAdd(", "missing function"),
     ("mat4Multiply", "COPY_MATRIX(right, b)", "COPY_MATRIX(right, a)", ""),
     ("mat4Copy", "i < 4", "i < 3", ""),
-    ("mat4SetRow3", "m[row][2]", "m[row][3]", ""),
+    ("mat4SetRowVec3", "m[row][2]", "m[row][3]", ""),
     ("mat4TransformPoint", "m[3][2]", "m[3][0]", ""),
-    ("mat4Transform4", "out[3] = tmp[3];", "out[3] = tmp[2];", ""),
+    ("mat4Transform4", "out[3] = result[3];", "out[3] = result[2];", ""),
     ("vec4Set", "v[3] = w;", "v[3] = ;", "compiler exit"),
     ("sinCosDegrees", "180.0", "181.0", "literal differs"),
     ("asinDegrees", "0.047446f", "0.047445f", "literal differs"),
     ("acosDegrees", "90.0f", "80.0f", ""),
     ("atan2Degrees", "0.063235f", "0.063234f", "literal differs"),
     ("decodeLzss", "int pos = 1;", "int pos = 2;", ""),
-    ("initHuffman", "frequency[i] = 1", "frequency[i] = 2", ""),
-    ("updateHuffman", "0x8000", "0x4000", ""),
-    ("rebuildHuffman", "(frequency[i] + 1) / 2", "frequency[i] / 2", ""),
-    ("decodeMain", "node - 253", "node - 252", ""),
+    ("initHuffman", "D_80001BF8[i] = 1", "D_80001BF8[i] = 2", ""),
+    ("updateHuffman", "HUFFMAN_MAX_WEIGHT", "HUFFMAN_MAX_WEIGHT / 2", ""),
+    ("rebuildHuffman", "(D_80001BF8[i] + 1) / 2", "D_80001BF8[i] / 2", ""),
+    ("decodeHuffmanLzss", "node - (LITERAL_COUNT - MIN_MATCH_LENGTH)",
+     "node - (LITERAL_COUNT - MIN_MATCH_LENGTH - 1)", ""),
     ("loadMain", "start - 0xC00", "start - 0xC04", ""),
     ("func_800BE940", "mq->msgCount = msgCount;", "mq->msgCount = 1;", ""),
-    ("func_800C1FC0", "state |= 0x10", "state |= 0x20", ""),
+    ("func_800C1FC0", "state |= STATE_SWAP_BUFFER", "state |= STATE_BLACK", ""),
     ("func_800BE880", "ln->next->prev = ln->prev", "ln->next->prev = ln", ""),
     ("func_800197D8", "(int)D_007E75D0 - (int)D_007BD4E0", "(int)D_007BD4E0 - (int)D_007E75D0", ""),
     ("func_800145D4", "button[PAD_C_LEFT]", "button[PAD_C_RIGHT]", ""),
-    ("func_8001ADBC", "refillCount++;", "refillCount += 2;", ""),
+    ("func_8001ADBC", "D_8018BD6C++;", "D_8018BD6C += 2;", ""),
     ("func_800199E4", "level->entryColor[i].blue", "level->entryColor[i].green", ""),
 ]
 
 # Changes outside a procedure can leave its machine instructions unchanged.
 STORAGE = [
-    ("func_80014550", "D_80114698[112]", "D_80114698[108]", ".bss alignment differs in src/savegame.c"),
+    ("func_80014550", "D_80114698[112]", "D_80114698[108]", ".bss alignment differs in src/save_and_input.c"),
     ("func_80014550", "D_80114698[112]", "D_80114698[116]", "object outside .bss: D_80114708"),
     ("func_8007EA90", "int D_800E2B98 = 0;", "", "unmapped definition D_800E2B9C at 800E2B98"),
     ("func_8007EA90", "int D_800E2B90 = 0;", "int D_800E2B90 = 1;", ".data differs at 800E2B93"),
@@ -270,7 +272,10 @@ STORAGE = [
     ("func_80013F84", "D_800D4A68, D_800EA204", "D_800D4A68, D_800EA208", ".data differs at 800D3F1F"),
     ("func_80013F84", "D_800D4B44, D_800EA208", "D_800D4B44, D_800EA204", ".data differs at 800D3F2F"),
     ("func_80013F84", "D_800EA45C, D_800EA480", "D_800EA45C, D_800EA45C", ".data differs at 800D3FC3"),
-    ("func_80013F84", "D_800D3FC4[4] = { 1, 1, 0, 0 }", "D_800D3FC4[4] = { 1, 0, 0, 0 }", ".data differs at 800D3FC5"),
+    ("func_80013F84",
+     "D_800D3FC4[OPTION_BYTE_COUNT] = { 1, 1, 0, 0 }",
+     "D_800D3FC4[OPTION_BYTE_COUNT] = { 1, 0, 0, 0 }",
+     ".data differs at 800D3FC5"),
     ("func_80013F84", "D_800D4018 = 0;", "D_800D4018 = 1;", ".data differs at 800D4018"),
     ("func_80013F84", "int D_800D401C = 0;", "", "private definition D_800D4020 at 800D401C"),
     ("func_80013F84", "D_800D401C = 0;", "D_800D401C = 1;", ".data differs at 800D401F"),
@@ -283,13 +288,15 @@ STORAGE = [
     ("func_8000D8F8", "short D_801130FA;", "int D_801130FA;", "object outside .bss"),
     ("func_80021420", "D_800D43BC, D_800D4398", "D_800D4398, D_800D43BC", ".data differs at 800DDD0F"),
     ("func_80021420", "D_800D4C38, D_800D4B94", "D_800D4C38, D_800D4C38", ".data differs at 800DDDCA"),
-    ("func_8005C4C0", "D_800DFA68 = 1;", "D_800DFA68 = 0;", ".data differs at 800DFA6B"),
+    ("func_8005C4C0", "D_800DFA68 = CREDITS_EXIT_ALLOWED;",
+     "D_800DFA68 = CREDITS_EXIT_LOCKED;", ".data differs at 800DFA6B"),
     ("func_800626B0", "D_800E17CC = 100000.0f", "D_800E17CC = 10000.0f", ".data differs at 800E17CC"),
     ("func_800359F0", "D_800D48E8, D_800D4918", "D_800D4918, D_800D48E8", ".data differs at 800DE15E"),
-    ("func_800359F0", "19, 20, OPTION_END", "19, OPTION_END, 20", ".data differs at 800DE25F"),
+    ("func_800359F0", "OPT_LABEL_STRAFE, OPT_LABEL_STRAFE_ALT, OPTION_END",
+     "OPT_LABEL_STRAFE, OPTION_END, OPT_LABEL_STRAFE_ALT", ".data differs at 800DE25F"),
     ("func_800359F0", "{ 90, 150 }", "{ 90, 145 }", ".data differs at 800DE27F"),
     ("func_800359F0", "{ 90, 90 }", "{ 90, OPTION_END }", ".data differs at 800DE26F"),
-    ("func_800359F0", "D_800DE280 = -1", "D_800DE280 = 0", ".data differs at 800DE280"),
+    ("func_800359F0", "D_800DE280 = MENU_PAGE_NONE", "D_800DE280 = MENU_PAGE_TITLE", ".data differs at 800DE280"),
     ("func_800359F0", "D_800DE138 = 0", "D_800DE138 = 1", ".data differs at 800DE139"),
     ("func_8001BD50", "int D_8018CFC0[FILE_COUNT];", "int D_8018CFC0[FILE_COUNT - 1];", ".bss size differs"),
     ("func_8001BD50", "D_8018CDC0[FILE_COUNT]", "D_8018CDC0[FILE_COUNT - 1]", "unmapped definition D_8018CFC0"),
@@ -300,11 +307,11 @@ STORAGE = [
     ("func_8001BD50", "D_800D5BAC = 0", "D_800D5BAC = 1", ".data differs at 800D5BAF"),
     ("func_8001ACB0", "short D_800D5B78 = -1", "short D_800D5B78 = 1", ".data differs at 800D5B78"),
     ("func_800196B8", "D_800D5B8C = D_80116FA0;", "D_800D5B8C = D_80116FA0 + 1;", "invalid .bss initializer target"),
-    ("decodeMain", "RUN32(field(0, 3))", "RUN32(field(1, 3))", ".data differs at 80001C04"),
-    ("decodeMain", "EIGHT(field, RUN8, 4, 5)", "EIGHT(field, RUN8, 4, 6)", ".data differs at 80001D54"),
-    ("decodeMain", "unsigned int *D_80001BF8 = 0;", "unsigned int *D_80001BF8 = (unsigned int *)1;", ".data differs at 80001BFB"),
-    ("decodeMain", "unsigned int D_80001BDC = 0;", "unsigned int D_80001BDC = 1;", ".data differs at 80001BDF"),
-    ("decodeMain", "unsigned int D_80001BE0 = 0;", "", "unmapped definition D_80001BE4 at 80001BE0"),
+    ("decodeHuffmanLzss", "RUN32(field(0, 3))", "RUN32(field(1, 3))", ".data differs at 80001C04"),
+    ("decodeHuffmanLzss", "EIGHT(field, RUN8, 4, 5)", "EIGHT(field, RUN8, 4, 6)", ".data differs at 80001D54"),
+    ("decodeHuffmanLzss", "unsigned int *D_80001BF8 = 0;", "unsigned int *D_80001BF8 = (unsigned int *)1;", ".data differs at 80001BFB"),
+    ("decodeHuffmanLzss", "unsigned int D_80001BDC = 0;", "unsigned int D_80001BDC = 1;", ".data differs at 80001BDF"),
+    ("decodeHuffmanLzss", "unsigned int D_80001BE0 = 0;", "", "unmapped definition D_80001BE4 at 80001BE0"),
     ("func_800196A4", "D_8015E518[512];", "D_8015E518[511];", "unmapped definition D_80166518 at 801664D8"),
     ("func_800196A4", "D_8015E518[512];", "D_8015E518[513];", "unmapped definition D_80166518 at 80166558"),
     ("func_80019680", "unsigned char D_800D5B5C = 0;", "", "unmapped definition D_800D5B60 at 800D5B5C"),
@@ -358,12 +365,12 @@ STORAGE = [
     ("func_800645C0", "short D_8018F340[LEVEL_GROUP_COUNT];",
      "short D_8018F340[LEVEL_GROUP_COUNT];\nint D_8018F34C;", ".bss alignment differs"),
     # This halfword is inside the copied level state.
-    ("func_80011990", "D_80113100.difficulty = 2;",
+    ("func_80011990", "D_80113100.difficulty = MEDIUM;",
      "{ extern short D_80113DFA; D_80113DFA = 2; }", "external reference to local .bss"),
     ("func_80027640", "D_800DDE58 = 255", "D_800DDE58 = 0", ".data differs at 800DDE59"),
     ("func_800C0950", "D_80195730[16]", "D_80195730[15]", "redeclaration of 'D_80195730'"),
     ("func_800C0950", "D_80195730[16];", "D_80195730[16], extraEvent;", "object outside .bss"),
-    ("func_800BAE60", "D_80194720[0xC00]", "D_80194720[0xBFC]", ".data differs at 800E9076"),
+    ("func_800BAE60", "sizeof(D_80194720)", "sizeof(D_80194720) - 4", ".data differs at 800E9076"),
     ("func_800BAE60", "unsigned char D_801945FC[4];", "", "unmapped definition D_80194600"),
     ("func_800BB648", "D_800E8F3C[4] = { 0, 0, 0, 0 }", "D_800E8F3C[4] = { 0, 0, 0, 1 }",
      ".data differs at 800E8F43"),
@@ -372,8 +379,7 @@ STORAGE = [
      "missing buffer relocation at 800D1208"),
     ("func_800BBDD8", "D_80194720, sizeof", "(unsigned char *)0x80194720, sizeof",
      "missing buffer relocation at 800E9070"),
-    ("func_80006898", "unsigned char D_80195320[0x400];",
-     "unsigned char D_80195320[0x3FC];", ".data differs at 800D120E"),
+    ("func_80006898", "sizeof(D_80195320)", "sizeof(D_80195320) - 4", ".data differs at 800D120E"),
     ("func_80006898", "D_80195320, sizeof", "D_80195320 + 4, sizeof",
      "invalid initializer symbol"),
     ("func_80006898", "2, TASK_DP_WAIT", "1, TASK_DP_WAIT", ".data differs at 800D11D3"),
@@ -384,7 +390,7 @@ STORAGE = [
     ("func_80006C30", "D_800D1230 = 32000", "D_800D1230 = 31999", ".data differs at 800D1232"),
     ("func_80006268", "ALBankFile *D_800F00C8;", "", ".bss size differs"),
     ("func_80006898", "D_800F0510[DMA_REQUESTS]", "D_800F0510[DMA_REQUESTS - 1]", "unmapped definition"),
-    ("func_80006898", "HEAP_SIZE + 64", "HEAP_SIZE + 80", "unmapped definition D_80112290"),
+    ("func_80006898", "D_800F0140[DMA_BUFFERS]", "D_800F0140[DMA_BUFFERS + 1]", "unmapped definition D_800F0500"),
     ("func_80006898", "unsigned char D_800F00D0[8];", "unsigned char D_800F00D0[4];",
      ".bss alignment differs in src/sound_driver.c, found 0x800F00D4+4 0x80112294+4"),
     ("func_80006898", "ALHeap D_80112298;", "ALHeap D_80112298, extraHeap;",
@@ -414,7 +420,7 @@ STORAGE = [
     ("func_800BD740", "D_80194618[32];", "D_80194618[33];", "object outside .bss"),
     ("func_800BBDD8", "D_801900E0, sizeof", "D_801900E0 + 1, sizeof", "invalid .bss initializer"),
     ("func_800BBDD8", "D_801904E0, &D_801944E0", "D_801904E0, D_801904E0", ".data differs"),
-    ("func_800BBDD8", "D_80194720", "D_80194728", "invalid initializer target"),
+    ("func_800BBDD8", "D_80194720", "D_80195320", "invalid initializer target"),
     ("func_800BBDD8", "D_80194720, sizeof", "D_80194720 + 8, sizeof", "invalid initializer symbol"),
     ("func_800BBDD8", "EIGHTH (65536 / 8)", "EIGHTH (65536 / 4)", ".data differs at 800E9098"),
     ("func_800BBDD8", "GFX_OTHER_MODE_H(TEXTURE_FILTER, FILTER_BILERP),\n",
@@ -428,8 +434,8 @@ STORAGE = [
     ("func_800183E8", "D_800D404C[3] = { 2, 0, 1 }", "D_800D404C[2] = { 2, 0 }", ".data size differs"),
     ("cosFloat", "2.605780637968037e-06", "2.605780637968037e-05", "literal differs at 800EEE61"),
     ("func_80013424", "int D_800D3E80 = 1;", "int D_800D3E80 = 0;", ".data differs"),
-    ("func_80013788", "OSMesg D_801145D8[20];", "OSMesg D_801145D8[40];", "object outside .bss"),
-    ("func_80013788", "OSMesg D_801145D8[20];", "OSMesg D_801145D8[8];", ".bss size differs"),
+    ("func_80013788", "OSMesg D_801145D8[SCHEDULER_QUEUE_SIZE];", "OSMesg D_801145D8[40];", "object outside .bss"),
+    ("func_80013788", "OSMesg D_801145D8[SCHEDULER_QUEUE_SIZE];", "OSMesg D_801145D8[8];", ".bss size differs"),
     ("func_80013788", "D_801145D8", "D_801145DC", "unmapped definition D_801145DC"),
     ("func_800135D0", "func_800C08D0(D_80194610)",
      "func_800C08D0(((void **)&D_800D3E80)[197092])", "reference outside .data"),
@@ -443,10 +449,10 @@ STORAGE = [
     ("func_80013F84", '"New Player 3"', '"New Player 3" + 1', ".data differs at 800D400F"),
     ("func_80013C88", '"New Player 1"', '"New Player 1" + 128', ".data differs at 800D4006"),
     ("func_80013C88", '"New Player 1"', '"New Player 1" + 1536', "pointer outside"),
-    ("func_800BFA60", "w->flags = 1;", "w->flags = 2;", "unverified inline caller"),
+    ("func_800BFA60", "w->flags = BANK_PATCHED;", "w->flags = 2;", "unverified inline caller"),
     ("func_800BFA60", "func_800BFA60(s->wavetable, offset, table);", "", "unreferenced static"),
-    ("func_800BFB5C", "bank->flags = 1;", "bank->flags = 3;", "unverified inline caller"),
-    ("vec2Normalize", "#include \"vector.h\"", "#include \"vector.h\"\nint D_80114A20[64];", "unmapped definition"),
+    ("func_800BFB5C", "bank->flags = BANK_PATCHED;", "bank->flags = 3;", "unverified inline caller"),
+    ("vec2Normalize", "#include \"angles.h\"", "#include \"angles.h\"\nint D_80114A20[64];", "unmapped definition"),
     ("func_800197D8", "D_007BD4E0", "D_007BD4E4", "unmapped symbol D_007BD4E4"),
     ("func_800BB670", "D_800CEF30_graphicsStart", "D_800CEF30_unknown", "unmapped symbol D_800CEF30_unknown"),
     ("func_80036FFC", '"              "', '"             ."', "literal differs at 800EB991"),
@@ -479,7 +485,7 @@ def mapping_errors(items, memory):
         ([dict(loader, vram="0x80001E00")], [], "invalid mapped range"),
         ([dict(loader, file="src/geometry.c")], [], "invalid mapped range"),
         ([row, row], [], "duplicate"),
-        ([row, dict(row, file="src/node_state.c", vram="0x800EA1B4")], [], "overlapping"),
+        ([row, dict(row, file="src/level_state.c", vram="0x800EA1B4")], [], "overlapping"),
         ([dict(row, section=".dta")], [], "unknown"),
         ([prefix], [], "string prefix"),
         ([dict(prefix, size="63"), row], [], "string prefix"),
@@ -554,6 +560,13 @@ def mapping_errors(items, memory):
     return len(cases) + len(changes) + len(bad_gaps) + len(bad_buffers)
 
 
+def fixture(file, folder):
+    """The C files beside the tests use addresses, like the quotes in the tests."""
+    copy = Path(folder, file)
+    copy.write_text(named((ROOT / "tests" / file).read_text()), newline="\n")
+    return copy
+
+
 def local_callback(by_name, source, sections, memory):
     """Verify both procedures with a test inventory that puts them in one file.
 
@@ -579,7 +592,7 @@ def normalize_fixture(by_name, names, source, sections, memory):
     from check import compare, compiler
 
     group = [by_name[name] for name in names]
-    unit = [item for item in by_name.values() if item.file == group[0].file]
+    unit = [item for name, item in by_name.items() if name == item.id and item.file == group[0].file]
     symbols = {name: item.address for name, item in by_name.items()}
     own = copy(sections)
     own[group[0].file, ".rodata"] = 0x800EA1B0, 8
@@ -588,22 +601,21 @@ def normalize_fixture(by_name, names, source, sections, memory):
 
 def local_function_as_data(source):
     """A local text definition cannot supply a pointer variable in the ROM."""
-    decl = "extern unsigned char *D_80001BC8;"
-    macro = "#define output D_80001BC8"
-    if source.count(decl) != 1 or source.count(macro) != 1:
+    pointer = named("D_80001BC8")
+    before, decl, after = source.partition(f"extern unsigned char *{pointer};")
+    if not decl or pointer in before or pointer not in after:
         raise ValueError("stale output pointer control")
-    return source.replace(decl, "void D_80001BC8(void) {}").replace(
-        macro, "#define output (*(unsigned char **)D_80001BC8)")
+    return f"{before}void {pointer}(void) {{}}{after.replace(pointer, f'(*(unsigned char **){pointer})')}"
 
 
 def unused_helper(source):
     """Keep the useful helper under a different name. Ignore the indexed helper's result."""
-    alternate = source.replace("func_800BFA60", "patchWaveTable")
-    alternate = alternate.replace("static void func_800BFA68",
-                                  "static int func_800BFA60(int a) { return a * 5 + 3; }\n"
-                                  "static void func_800BFA68")
+    alternate = source.replace(named("func_800BFA60"), "patchWaveTable")
+    alternate = alternate.replace(named("static void func_800BFA68"),
+                                  named("static int func_800BFA60(int a) { return a * 5 + 3; }\n"
+                                        "static void func_800BFA68"))
     return alternate.replace("    for (i = 0; i < f->seqCount;",
-                             "    func_800BFA60(offset);\n    for (i = 0; i < f->seqCount;")
+                             named("    func_800BFA60(offset);\n    for (i = 0; i < f->seqCount;"))
 
 
 def nested_headers(check, item):
@@ -643,7 +655,7 @@ def locked_runtime(check, item, source):
 def check_stack_report(check):
     # addiu sp,sp,-32, then lw ra,28(sp). Never waive either difference.
     memory = struct.pack(">II", 0x27BDFFE0, 0x8FBF001C)
-    item = check.Item("frame", BOOT, 8, "frame.c", "frame")
+    item = check.Item("frame", BOOT, 8, "synth.c", "frame")
     frame = struct.pack(">I", 0x27BDFFD0)
     result = check.Result(item, frame + struct.pack(">I", 0x8FBF002C), differences=(0, 4))
     if result.passed or not check.failure_detail(result, memory)[1]:
@@ -716,18 +728,21 @@ def check_stack_report(check):
 
 def mutation_drafts(items):
     """Catch obsolete source edits before the first control build."""
-    by_name = {v.symbol: v for v in items.values()}
+    by_name = {name: v for v in items.values() for name in (v.id, v.symbol)}
     drafts = []
     sources = {}
     for cases in (CASES, STORAGE):
         for name, old, new, diagnostic in cases:
             item = by_name[name]
+            old = named(old)
+            if "obsolete reference" not in diagnostic:
+                new = named(new)
             if item.file not in sources:
                 sources[item.file] = (ROOT / item.file).read_text()
             text = sources[item.file]
             if cases is CASES:
                 # A prototype or call can precede the definition.
-                signature = r"(?m)^[A-Za-z_][^;{}()\n]*\b(" + re.escape(name) + r")\([^;{}]*\)\s*\{"
+                signature = r"(?m)^[A-Za-z_][^;{}()\n]*\b(" + item.symbol + r")\([^;{}]*\)\s*\{"
                 definition, = re.finditer(signature, text)
                 start = definition.start(1)
                 end = text.index("\n}", start)
@@ -735,8 +750,8 @@ def mutation_drafts(items):
                     raise ValueError(f"stale control for {name}: {old}")
                 altered = text[:start] + text[start:end].replace(old, new) + text[end:]
             else:
-                # Storage renames must also change all uses in the same file.
-                altered = text.replace(old, new)
+                # Storage renames must also change all uses in the same file, but no longer name that contains this one.
+                altered = re.sub(r"(?<!\w)" + re.escape(old) + r"(?!\w)", lambda _: new, text)
             if altered == text:
                 raise ValueError(f"unchanged draft for {name}: {old}")
             drafts.append((item, altered, diagnostic, f"{name}: {old} -> {new}"))
@@ -750,7 +765,7 @@ def check_mutations(check, drafts):
         path = Path(folder, f"control{number}.c")
         path.write_text(text, newline="\n")
         result, = check([item], path)
-        expected = diagnostic in result.error if diagnostic else bool(result.differences)
+        expected = addressed(diagnostic) in addressed(result.error) if diagnostic else bool(result.differences)
         if result.passed or not expected:
             return f"Unexpected result for {label}: {result.error or 'accepted'}"
 
@@ -765,7 +780,7 @@ def check_mutations(check, drafts):
 
 
 def run(items, check, sections, memory, model_check, link_errors, assembled, drafts):
-    by_name = {v.symbol: v for v in items.values()}
+    by_name = {name: v for v in items.values() for name in (v.id, v.symbol)}
     originals = defaultdict(list)
     examples = (saves.CLOCK | weapons.ROUTINES | actioncalls.ROUTINES | boxcalls.ROUTINES |
                 channelcalls.ROUTINES | clockcalls.ROUTINES | displaycalls.ROUTINES |
@@ -788,16 +803,16 @@ def run(items, check, sections, memory, model_check, link_errors, assembled, dra
     for item in items.values():
         if (item.file in saves.UNITS or item.address in examples
                 or item.file in {"src/geometry.c", "src/os/queue.c",
-                          "src/os/video.c", "src/audio/heap.c", "src/audio/globals.c", "src/scheduler.c",
-                          "src/math/sine.c", "src/math/cosine.c", "src/os/pi.c", "src/os/time.c",
-                          "src/audio/bank.c", "src/audio/player_allocate.c", "src/os/pfs_crc.c", "src/os/pak_scan.c", "src/os/pak_status.c",
+                          "src/os/vi_swap_buffer.c", "src/audio/heap.c", "src/audio/globals.c", "src/scheduler.c",
+                          "src/math/sine.c", "src/math/cosine.c", "src/os/pi_manager.c", "src/os/timer.c",
+                          "src/audio/bank.c", "src/audio/player_allocate.c", "src/os/crc.c", "src/os/pak_scan.c", "src/os/pak_status.c",
                           "src/os/debug_io.c", "src/audio/dispatch.c", "src/resource_load.c",
-                          "src/savegame.c", "src/os/messages.c",
+                          "src/save_and_input.c", "src/os/message_receive.c",
                           "src/actor_update.c", "src/render_frame.c", "src/frame_time.c",
                           "src/menu.c", "src/menu_picture.c",
-                          "src/os/access.c", "src/os/pi_access.c", "src/os/controller.c", "src/sound_select.c",
-                          "src/sound_request.c", "src/sound_task.c"}
-                or item.address < MAIN or item.symbol in ("sqrtf", "func_80017B50")):
+                          "src/os/si_access.c", "src/os/pi_access.c", "src/os/controller.c", "src/music.c",
+                          "src/sound_play.c", "src/sound_task.c"}
+                or item.address < MAIN or item.symbol == "sqrtf" or item.id == "func_80017B50"):
             originals[item.file].append(item)
     good = [r for file, group in originals.items() for r in check(group, ROOT / file)]
     static_items = ("vec2Scale", "vec2Length", "vec2Normalize")
@@ -805,16 +820,23 @@ def run(items, check, sections, memory, model_check, link_errors, assembled, dra
     local = normalize_fixture(by_name, static_items, static_file, sections, memory)
     local.extend(normalize_fixture(by_name, static_items[1:], ROOT / "tests/header_call.c",
                                    sections, memory))
-    callback = ROOT / "tests/static_callback.c"
-    local.extend(local_callback(by_name, callback, sections, memory))
     literals_file = ROOT / "tests/named_literal.c"
-    named = normalize_fixture(by_name, ("vec2Normalize", "vec3Normalize"), literals_file, sections, memory)
+    literals = normalize_fixture(by_name, ("vec2Normalize", "vec3Normalize"), literals_file, sections, memory)
     local.extend(nested_headers(check, by_name["func_800BBB48"]))
     with tempfile.TemporaryDirectory(dir=BUILD) as folder:
+        callback = fixture("static_callback.c", folder)
+        local.extend(local_callback(by_name, callback, sections, memory))
         counter = by_name["func_800CACE0"]
-        draft = Path(folder, "time.c")
-        draft.write_text((ROOT / counter.file).read_text().replace("unsigned long long D_80197CE0;",
-                         "static unsigned long long D_80197CE0;"), newline="\n")
+        draft = Path(folder, "timer.c")
+        text = (ROOT / counter.file).read_text()
+        # The header declares this variable for other files. Give its declaration a different name.
+        for old, new in (('#include "timer.h"', '#define D_80197CE0 shared\n#include "timer.h"\n#undef D_80197CE0'),
+                         ("unsigned long long D_80197CE0;", "static unsigned long long D_80197CE0;")):
+            old, new = named(old), named(new)
+            if text.count(old) != 1:
+                raise ValueError(f"stale private variable in {counter.file}")
+            text = text.replace(old, new)
+        draft.write_text(text, newline="\n")
         local.extend(check([counter], draft))
         # A long declaration list makes CFE spill preprocessed input to disk.
         # Windows IDO needs a writable MSYS root for this path.
@@ -833,7 +855,7 @@ def run(items, check, sections, memory, model_check, link_errors, assembled, dra
             symbols = {name: item.address for name, item in by_name.items()}
             local.extend(compare([by_name["vec2Length"]], large, bash, symbols, sections, memory))
             local.append(locked_runtime(check, by_name["vec2Length"], large))
-    bad = [r for r in good + local + named if not r.passed]
+    bad = [r for r in good + local + literals if not r.passed]
     for r in bad:
         print("Rejected positive control", r.item.symbol, r.error or r.differences[:3])
     if bad:
@@ -847,7 +869,7 @@ def run(items, check, sections, memory, model_check, link_errors, assembled, dra
     accepted, inline_errors = inline_units(check, by_name, sections, memory)
     extra += accepted
     inline_errors += inline_rejections(check, by_name)
-    print(f"{len(good) + len(assembled) + len(local) + len(named) + 2 + extra} positive controls accepted")
+    print(f"{len(good) + len(assembled) + len(local) + len(literals) + 2 + extra} positive controls accepted")
     exercise(good, sections)
     exercise_controller(good)
     coldpad.exercise(good, sections)
@@ -922,14 +944,15 @@ def run(items, check, sections, memory, model_check, link_errors, assembled, dra
     missed = check_mutations(check, drafts)
     with tempfile.TemporaryDirectory(dir=BUILD) as folder:
         for file, name, diagnostic in FIXTURES:
+            source = fixture(file, folder)
             if file == "indexed_literal.c":
-                result, = normalize_fixture(by_name, (name,), ROOT / "tests" / file, sections, memory)
+                result, = normalize_fixture(by_name, (name,), source, sections, memory)
             else:
-                result, = check([by_name[name]], ROOT / "tests" / file)
-            if result.passed or diagnostic not in result.error:
+                result, = check([by_name[name]], source)
+            if result.passed or addressed(diagnostic) not in addressed(result.error):
                 print(f"Unexpected result for {file}: {result.error or 'accepted'}")
                 missed += 1
-        item = by_name["decodeMain"]
+        item = by_name["decodeHuffmanLzss"]
         draft = Path(folder, "boot_main.c")
         draft.write_text(local_function_as_data((ROOT / item.file).read_text()), newline="\n")
         result, = check([item], draft)
@@ -950,16 +973,19 @@ def run(items, check, sections, memory, model_check, link_errors, assembled, dra
         for value, comparison in guards:
             text = unused_helper((ROOT / bank.file).read_text())
             text = text.replace("return a * 5 + 3;", f"int y = a * 3; return y - a * 3 + {value};")
-            draft.write_text(text.replace("func_800BFA60(offset);",
-                             f"if (func_800BFA60(offset){comparison})"), newline="\n")
+            draft.write_text(text.replace(named("func_800BFA60(offset);"),
+                             named(f"if (func_800BFA60(offset){comparison})")), newline="\n")
             result, = check([bank], draft)
             if "no inline effect" not in result.error:
                 print("Constant inline guard:", value, comparison, result.error or "accepted")
                 missed += 1
         handler = by_name["func_800BF3DC"]
         switch = (ROOT / handler.file).read_text()
-        switch = switch.replace("case 8:", "case TEMP:").replace("case 4:", "case 8:")
-        draft.write_text(switch.replace("case TEMP:", "case 4:"), newline="\n")
+        cases = "case AUDIO_EVENT_PITCH:", "case AUDIO_EVENT_FX_MIX:"
+        if any(switch.count(case) != 1 for case in cases):
+            raise ValueError(f"stale switch control in {handler.file}")
+        first, between, second = re.split("|".join(cases), switch)
+        draft.write_text(first + cases[1] + between + cases[0] + second, newline="\n")
         result, = check([handler], draft)
         if "switch target at 800EEE18 differs" not in result.error or result.differences:
             print("Swapped switch cases:", result.error or "accepted")
@@ -979,7 +1005,8 @@ def run(items, check, sections, memory, model_check, link_errors, assembled, dra
         if "literal differs at 800EA1B4" not in result.error:
             print("Wrong named constant:", result.error or "accepted")
             missed += 1
-        draft.write_text(callback.read_text().replace("func_800C7B00", "unknownCallback"), newline="\n")
+        source = fixture("static_callback.c", folder)
+        draft.write_text(source.read_text().replace(named("func_800C7B00"), "unknownCallback"), newline="\n")
         result, = check([by_name["func_800C55D0"]], draft)
         if "unmapped local procedure" not in result.error:
             print("Unknown callback:", result.error or "accepted")

@@ -1,17 +1,18 @@
 #include "audio.h"
 
-/* guess: the file name. func_800BE940 lies between this and func_800BE90C. */
+/* guess: the file name. messageQueueInit lies between this and audioOpen. */
 
-void func_800BE970(ALHeap *hp, unsigned char *base, int len)
+/* Initializes an audio heap with a 16-byte aligned base pointer and byte length. */
+void audioHeapInit(ALHeap *heap, unsigned char *base, int len)
 {
     int extraAlign = 16 - ((int)base & 15);
 
     if (extraAlign != 16) {
-        hp->base = base + extraAlign;
+        heap->base = base + extraAlign;
     } else {
-        hp->base = base;
+        heap->base = base;
     }
-    hp->len = len;
-    hp->cur = hp->base;
-    hp->count = 0;
+    heap->len = len;
+    heap->cur = heap->base;
+    heap->count = 0;
 }

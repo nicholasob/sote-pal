@@ -114,7 +114,7 @@ def exercise(results, sections, items, memory):
         if pc_end != want_pc or (not expect_stop and (vm.reg_read(reg.UC_MIPS_REG_SP) & U32) != STACK):
             raise ValueError(f"{label}: ended at {pc_end:08X} (want {want_pc:08X})")
 
-        # func_800065E8 clears ONLY requestedChannels[0..7].volume; activeChannels untouched.
+        # func_800065E8 clears ONLY the volume of the eight requested channels; the active ones are untouched.
         verify(ACTIVE_CH, active_snap)
         for i in range(8):
             verify(REQ_CH + i * 0x20, struct.pack(">iiiiifih2x", 0x20 + i, 100 + i, i & 1, 50 + i, 4, 1.25, 0, 64))

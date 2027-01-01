@@ -4,34 +4,33 @@
 #define RESOURCE_COUNT 32
 #define RESOURCE_NAME_SIZE 64
 
-/* The high byte of a size selects the reader. The low 24 bits give
- * the byte count. The startup scan also reads into the name table. */
+/* The low 24 bits give the cartridge byte count. The high byte selects raw or packed input.
+ * The level index selects the decoder for packed levels. The startup scan also reads into the name table. */
 typedef struct {
     unsigned int sizeAndType[RESOURCE_COUNT];
     unsigned char name[RESOURCE_COUNT][RESOURCE_NAME_SIZE];
 } ResourceDirectory;
 
-/* The header is at ROM 0x1E70, loaded at 0x80001270. The program and sound
- * driver read its first fields. The main loader reads the file directory.
- * guess: field names and the meanings of the ends of the ROM ranges. */
+/* The header is at ROM 0x1E70, loaded at 0x80001270. loadMain reads the compression flag
+ * and the main program bounds. The level loader uses the directory that follows the archive ranges.
+ * guess: the meanings of the unread ROM range ends. */
 typedef struct {
     char magic[4];
-    unsigned short flags; /* guess: meaning of the field at +4 */
+    unsigned short flags;         /* guess: meaning of the field at +4 */
     unsigned short compressed;
     int start;
     int end;
-    /* guess: ROM ranges used in func_80006618. The table address is passed to the bank loader. */
-    unsigned int bankStart;       /* +0x10 */
+    unsigned int bankStart;       /* +0x10, sound bank header (.ctl) */
     unsigned int bankEnd;         /* +0x14 */
-    unsigned char *table;         /* +0x18 */
+    unsigned char *table;         /* +0x18, sound sample table (.tbl) */
     unsigned char *tableEnd;
-    unsigned char *sprites;       /* +0x20 */
+    unsigned char *sprites;       /* +0x20, sprite archive */
     unsigned char *spritesEnd;
-    unsigned char *textures;      /* +0x28 */
+    unsigned char *curves;        /* +0x28, animation float curve archive */
+    unsigned char *curvesEnd;
+    unsigned char *textures;      /* +0x30, texture display-list archive */
     unsigned char *texturesEnd;
-    unsigned char *archiveStart;  /* +0x30, display lists */
-    unsigned char *archiveEnd;
-    unsigned int unk38[2];
+    unsigned int unk38[2];        /* +0x38, unused in PAL */
     unsigned int address[RESOURCE_COUNT];  /* +0x40 */
     union {
         ResourceDirectory files;          /* sizes at +0xC0, names at +0x140 */
@@ -39,12 +38,12 @@ typedef struct {
     } directory;
 } BootHeader;
 
-extern BootHeader D_80001270;
+extern BootHeader gBootHeader;
 
 #define LZ_WINDOW 4096
 
 void bootHook(void);
 unsigned char *decodeLzss(unsigned char *src, unsigned char *out);
-unsigned char *decodeMain(unsigned char *src, unsigned char *dest);
+unsigned char *decodeHuffmanLzss(unsigned char *src, unsigned char *dest);
 
 #endif

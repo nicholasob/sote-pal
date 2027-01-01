@@ -3,19 +3,23 @@
 
 #include "os/task.h"
 
-extern SpTask *D_80194610;     /* the graphics task */
+extern SpTask *gGraphicsTask;
+/* Scheduler timestamps and deadlines are in microseconds. */
+extern unsigned long long gSchedulerTime;
+extern unsigned long long gSchedulerPreviousTime;
+extern unsigned long long gAudioNextTime;
 
-void func_80013320(int place, int value);
-void func_8001332C(void);
-void func_80013398(void);
-void func_800133A4(void);
-void func_80013418(void);
-void func_80013424(void);
-void func_800135D0(void);
-void func_80013788(void);
-void func_80013828(void);
-void func_800138B4(SpTask *task);
-void func_8001391C(void);
-void func_800139B8(void);
+void tracePlace(int place, int value);
+void signalProcessorClaim(void);
+void signalProcessorRelease(void);
+void displayProcessorClaim(void);
+void displayProcessorRelease(void);
+void audioRunWhenDue(void);
+void schedulerPoll(void);
+void schedulerInit(void);
+void schedulerStartGraphics(void);
+void schedulerRunAudio(SpTask *task);
+void schedulerBeginAudio(void);
+void schedulerEndAudio(void);
 
 #endif

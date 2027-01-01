@@ -2,7 +2,8 @@
 
 /* guess: file name. The surrounding alignment separates this function. */
 
-unsigned int func_800C9B20(void)
+/* Reads the signal processor status register at 0xA4040010. */
+unsigned int coprocessorGetStatus(void)
 {
     return SP_STATUS_REG;
 }

@@ -12,7 +12,7 @@ WORD = struct.Struct(">I")
 LOAD = {0x09: 0, 0x20: 1, 0x21: 2, 0x23: 4, 0x24: 1, 0x25: 2,
         0x27: 4, 0x31: 4, 0x35: 8, 0x37: 8}
 ACCESS = {**LOAD, 0x28: 1, 0x29: 2, 0x2B: 4, 0x39: 4, 0x3D: 8, 0x3F: 8}
-DATA_NAME = re.compile(r"D_([0-9A-Fa-f]{8})(?:_([A-Za-z]\w*))?")
+DATA_NAME = re.compile(r"D_([0-9A-F]{8})(?:_([A-Za-z]\w*))?")
 
 
 def linker_addresses(rows, memory, items=None):

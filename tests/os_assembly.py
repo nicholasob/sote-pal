@@ -5,22 +5,22 @@ from io import BytesIO
 from pathlib import Path
 import tempfile
 
-from elftools.elf.elffile import ELFFile
-
 import assembly
+from quotes import named
 from rom import BOOT, BUILD, ROOT
 from rebuild import build_elf, load_elf
+from variables import ELFFile
 
 
 def entry_controls(check, entry, callers, sections, tool, symbols, memory):
     """Deny wrong jumps, initial stack, delay slots and ELF entry metadata."""
     draft_source = (assembly.DIRECTORY / "entry.s").read_text(encoding="ascii")
-    changes = (("loadMain", "decodeMain"), ("D_80114A10", "D_80114A00"),
+    changes = (("loadMain", "decodeHuffmanLzss"), ("D_80114A10", "D_80114A00"),
                ("addiu  sp, sp", "addiu  t1, sp"))
     with tempfile.TemporaryDirectory(dir=BUILD) as folder:
         draft = Path(folder, "entry.s")
         for before, after in changes:
-            draft.write_text(draft_source.replace(before, after), encoding="ascii", newline="\n")
+            draft.write_text(draft_source.replace(named(before), named(after)), encoding="ascii", newline="\n")
             wrong = assembly.entry(check, tool, symbols, memory, draft)
             if wrong.passed or wrong.error or not wrong.differences:
                 raise ValueError(f"unexpected entry comparison for {after}: {check.describe(wrong)}")
@@ -35,6 +35,7 @@ def entry_controls(check, entry, callers, sections, tool, symbols, memory):
                  "unrelocated RAM address")):
             text = draft_source
             for before, after in changeset:
+                before = named(before)
                 if before not in text:
                     raise ValueError(f"stale entry control {before}")
                 text = text.replace(before, after)
@@ -59,8 +60,6 @@ def entry_controls(check, entry, callers, sections, tool, symbols, memory):
             raise ValueError("accepted stale ELF entry")
     # Keep the import and export labels intact. Neither changing the initial
     # stack pointer nor extending the entry across the gap to bootHook is OK.
-    from io import BytesIO
-    from elftools.elf.elffile import ELFFile
     good = build_elf(results, sections)
     elf = ELFFile(BytesIO(good))
     p = elf.get_segment(0)
@@ -182,6 +181,7 @@ def exercise(check, items, files, units, program, tool, symbols, sections, memor
     )
     with tempfile.TemporaryDirectory(dir=BUILD) as folder:
         for stem, before, after, expect in changes:
+            before, after = named(before), named(after)
             source = assembly.DIRECTORY / (stem + ".s")
             unit = units["src/os/asm/" + source.name]
             text = source.read_text(encoding="ascii")
@@ -206,7 +206,7 @@ def exercise(check, items, files, units, program, tool, symbols, sections, memor
         models = {item.id: files[item.id]}
         for before, after in (("func_800C3510", "missingCount"), ("MI_MASK_ROW(8)", "MI_MASK_ROW(0)")):
             draft = Path(folder, "processor.c")
-            draft.write_text(text.replace(before, after), newline="\n")
+            draft.write_text(text.replace(named(before), after), newline="\n")
             raw = check.compare([item], draft, tool, symbols, sections, memory, unit, models=models)
             with ThreadPoolExecutor(max_workers=1) as pool:
                 bad, = assembly.combine(check, raw, models, units, tool, symbols, sections, memory, {}, pool)
@@ -216,7 +216,7 @@ def exercise(check, items, files, units, program, tool, symbols, sections, memor
 
         # A partial model file must not give an assembly sibling its C
         # data on a full check when that same item would fail in isolation.
-        definition = "unsigned int func_800C3510(void)"
+        definition = named("unsigned int func_800C3510(void)")
         block = text[text.index(definition):text.index("\n}", text.index(definition)) + 2]
         sibling = items["func_800C85A0"]
         for replacement in ("", "static " + block):

@@ -1,94 +1,101 @@
 #include "mixer.h"
 
+/* Builds the Q14 one-pole low-pass gain and 8-tap coefficient table from cutoff fc. */
 /* guess: declaration order. IDO emits these filters in reverse at -O3. */
-void func_800C5890(ALLowPass *f)
+void audioLowPassInit(ALLowPass *lowPass)
 {
-    int i, temp;
-    short ic;
-    double r, fscale;
+    int i, scaled;
+    short coeff;
+    double power, scale;
 
-    temp = f->fc * 0x4000;
-    ic = temp >> 15;
-    f->fgain = 0x4000 - ic;
-    f->first = 1;
+    scaled = lowPass->fc * 0x4000;
+    coeff = scaled >> 15;
+    lowPass->fgain = 0x4000 - coeff;
+    lowPass->first = A_INIT;
     for (i = 0; i < 8; i++) {
-        f->fcvec.fccoef[i] = 0;
+        lowPass->fcvec.fccoef[i] = 0;
     }
-    f->fcvec.fccoef[i++] = ic;
-    fscale = (double)ic / 16384.0;
-    r = fscale;
+    lowPass->fcvec.fccoef[i++] = coeff;
+    scale = (double)coeff / 16384.0;
+    power = scale;
     for (; i < 16; i++) {
-        r *= fscale;
-        f->fcvec.fccoef[i] = (short)(r * 16384.0);
+        power *= scale;
+        lowPass->fcvec.fccoef[i] = (short)(power * 16384.0);
     }
 }
 
-void func_800C57EC(ALEnvMixer *e, ALHeap *hp)
+/* Initializes an envelope mixer filter and allocates its 80-byte RSP state buffer. */
+void envelopeMixerInit(ALEnvMixer *mixer, ALHeap *heap)
 {
-    func_800CCEA0(&e->filter, func_800C749C, func_800C6EA4, 4);
-    e->state = func_800BE820(0, 0, hp, 1, 0x50);
-    e->first = 1;
-    e->motion = 0;
-    e->volume = 1;
-    e->ltgt = 1;
-    e->rtgt = 1;
-    e->cvolL = 1;
-    e->cvolR = 1;
-    e->dryamt = 0;
-    e->wetamt = 0;
-    e->lratm = 1;
-    e->lratl = 0;
-    e->delta = 0;
-    e->segEnd = 0;
-    e->pan = 0;
-    e->ctrlList = 0;
-    e->ctrlTail = 0;
-    e->sources = 0;
+    audioFilterInit(&mixer->filter, envelopeMixerRender, envelopeMixerSetParameter, AUDIO_FILTER_ENVELOPE);
+    mixer->state = audioHeapAllocate(0, 0, heap, 1, ENVMIX_STATE_BYTES);
+    mixer->first = 1;
+    mixer->motion = AL_STOPPED;
+    mixer->volume = 1;
+    mixer->ltgt = 1;
+    mixer->rtgt = 1;
+    mixer->cvolL = 1;
+    mixer->cvolR = 1;
+    mixer->dryamt = 0;
+    mixer->wetamt = 0;
+    mixer->lratm = 1;
+    mixer->lratl = 0;
+    mixer->delta = 0;
+    mixer->segEnd = 0;
+    mixer->pan = 0;
+    mixer->ctrlList = 0;
+    mixer->ctrlTail = 0;
+    mixer->sources = 0;
 }
 
-void func_800C5744(ALLoadFilter *f, ALDMANew dmaNew, ALHeap *hp)
+/* Initializes a wave load/decode filter, allocating decode and loop states and its DMA callback. */
+void loadFilterInit(ALLoadFilter *loader, ALDMANew dmaNew, ALHeap *heap)
 {
-    func_800CCEA0(&f->filter, func_800C65EC, func_800C5F40, 0);
-    f->state = func_800BE820(0, 0, hp, 1, 0x20);
-    f->lstate = func_800BE820(0, 0, hp, 1, 0x20);
-    f->dma = dmaNew(&f->dmaState);
-    f->lastsam = 0;
-    f->first = 1;
-    f->memin = 0;
+    audioFilterInit(&loader->filter, loadFilterRenderAdpcm, loadFilterSetParameter, AUDIO_FILTER_LOAD);
+    loader->state = audioHeapAllocate(0, 0, heap, 1, ADPCM_STATE_BYTES);
+    loader->lstate = audioHeapAllocate(0, 0, heap, 1, ADPCM_STATE_BYTES);
+    loader->dma = dmaNew(&loader->dmaState);
+    loader->lastsam = 0;
+    loader->first = A_INIT;
+    loader->memin = 0;
 }
 
-void func_800C56BC(ALResampler *r, ALHeap *hp)
+/* Initializes a pitch resampler filter and allocates its 32-byte RSP state buffer. */
+void resamplerInit(ALResampler *resampler, ALHeap *heap)
 {
-    func_800CCEA0(&r->filter, func_800C6B7C, func_800C6A90, 1);
-    r->state = func_800BE820(0, 0, hp, 1, 0x20);
-    r->first = 1;
-    r->motion = 0;
-    r->upitch = 0;
-    r->ctrlList = 0;
-    r->ctrlTail = 0;
-    r->delta = 0.0f;
-    r->ratio = 1.0f;
+    audioFilterInit(&resampler->filter, resamplerRender, resamplerSetParameter, AUDIO_FILTER_RESAMPLE);
+    resampler->state = audioHeapAllocate(0, 0, heap, 1, RESAMPLE_STATE_BYTES);
+    resampler->first = A_INIT;
+    resampler->motion = AL_STOPPED;
+    resampler->upitch = 0;
+    resampler->ctrlList = 0;
+    resampler->ctrlTail = 0;
+    resampler->delta = 0.0f;
+    resampler->ratio = 1.0f;
 }
 
-void func_800C5668(ALAuxBus *m, void *ptr, int len)
+/* Initializes an auxiliary effect send bus filter with a source list of maxSources slots. */
+void auxiliaryBusInit(ALAuxBus *bus, void *sources, int maxSources)
 {
-    func_800CCEA0(&m->filter, func_800C7A20, func_800C79F0, 6);
-    m->sourceCount = 0;
-    m->maxSources = len;
-    m->sources = (ALFilter **)ptr;
+    audioFilterInit(&bus->filter, auxiliaryBusRender, auxiliaryBusSetParameter, AUDIO_FILTER_AUX_BUS);
+    bus->sourceCount = 0;
+    bus->maxSources = maxSources;
+    bus->sources = (ALFilter **)sources;
 }
 
-void func_800C5614(ALMainBus *m, void *ptr, int len)
+/* Initializes the main stereo output bus filter with a source list of maxSources slots. */
+void mainBusInit(ALMainBus *bus, void *sources, int maxSources)
 {
-    func_800CCEA0(&m->filter, func_800C5E20, func_800C5DF0, 7);
-    m->sourceCount = 0;
-    m->maxSources = len;
-    m->sources = (ALFilter **)ptr;
+    audioFilterInit(&bus->filter, mainBusRender, mainBusSetParameter, AUDIO_FILTER_MAIN_BUS);
+    bus->sourceCount = 0;
+    bus->maxSources = maxSources;
+    bus->sources = (ALFilter **)sources;
 }
 
-void func_800C55D0(ALSave *f)
+/* Initializes the final output filter that interleaves and writes stereo samples to memory. */
+void audioSaveInit(ALSave *save)
 {
-    func_800CCEA0(&f->filter, func_800C7B34, func_800C7B00, 3);
-    f->dramout = 0;
-    f->first = 1;
+    audioFilterInit(&save->filter, audioSaveRender, audioSaveSetParameter, AUDIO_FILTER_SAVE);
+    save->dramout = 0;
+    save->first = 1;
 }

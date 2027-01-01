@@ -1,20 +1,22 @@
-/* guess: file name. These functions lie far behind video.c. PAL has no padding between them, but both
+/* guess: file name. These functions lie far behind vi_swap_buffer.c. PAL has no padding between them, but both
  * starts are aligned, so each could also be a unit of its own. */
 #include "processor.h"
 #include "video.h"
 
-void *func_800C3520(void)
+/* Returns the framebuffer staged for the next vertical retrace. */
+void *videoGetNextBuffer(void)
 {
-    register unsigned int mask = func_800C4BE0();
-    void *buffer = D_800E9164->buffer;
-    func_800C4C00(mask);
+    register unsigned int mask = interruptsDisable();
+    void *buffer = gVideoNextContext->buffer;
+    interruptsRestore(mask);
     return buffer;
 }
 
-void *func_800C3560(void)
+/* Returns the framebuffer currently being displayed. */
+void *videoGetCurrentBuffer(void)
 {
-    register unsigned int mask = func_800C4BE0();
-    void *buffer = D_800E9160->buffer;
-    func_800C4C00(mask);
+    register unsigned int mask = interruptsDisable();
+    void *buffer = gVideoCurrentContext->buffer;
+    interruptsRestore(mask);
     return buffer;
 }

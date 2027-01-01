@@ -30,7 +30,7 @@ try:
     from sections import (ACCESS, DATA_NAME, LOAD, bss_layout, byte_difference, check_buffers, check_pool, check_storage,
                           check_switch, index_stride, indexed_access, linker_addresses, literal_region, mapping,
                           unmapped_storage, written_register)
-    from elftools.elf.elffile import ELFFile
+    from variables import ELFFile, VARIABLES, check_found, check_sources, variable
     from elftools.common.exceptions import ELFError
     from rabbitizer import Instruction
 except ImportError as error:
@@ -90,7 +90,8 @@ def inventory(rows):
             raise ValueError(f"invalid or overlapping range at {item.id}")
         if not re.fullmatch(r"src/(?:[\w-]+/)*[\w-]+\.c", item.file):
             raise ValueError(f"invalid path {item.file}")
-        if not re.fullmatch(r"[a-zA-Z_]\w*", item.symbol) or DATA_NAME.fullmatch(item.symbol):
+        if (not re.fullmatch(r"[a-zA-Z_]\w*", item.symbol) or DATA_NAME.fullmatch(item.symbol)
+                or item.symbol in VARIABLES):
             raise ValueError(f"invalid symbol {item.symbol}")
         for name in {item.id, item.symbol}:
             if name in symbols:
@@ -144,7 +145,7 @@ def compiler_flags(dest):
         flags[index:index+1] = ["-mips3", "-32"]
         profile = "-O1"
     # The Controller Pak library uses MIPS I load delays and optimized loops.
-    if dest.startswith("src/os/pak_") or dest in ("src/os/pfs.c", "src/os/pfs_io.c"):
+    if dest.startswith("src/os/pak_"):
         flags[flags.index("-mips2")] = "-mips1"
         profile = "-O2"
     flags[flags.index("-O2")] = profile
@@ -339,10 +340,8 @@ def data_references(item, start, code, relocs, sections):
 def canonical_imports(imports, symbols):
     """IDs select items, but a linker must see their actual symbol names."""
     for name, address in symbols.items():
-        if name.startswith(("func_", "D_")):
-            continue
         old = f"func_{address:08X}"
-        if old in imports and symbols.get(old) == address:
+        if name != old and old in imports and symbols.get(old) == address:
             raise ValueError(f"obsolete reference {old}, use {name}")
 
 
@@ -396,7 +395,7 @@ def static_procedures(elf, storage=None):
             if storage is not None and flags >> 21 in (0x4F, 0x42, 0x43):  # stStatic
                 section = {0x4F: ".rodata", 0x42: ".data", 0x43: ".bss"}[flags >> 21]
                 begin = base + name_index
-                label = strings[begin:strings.index(b"\0", begin, base + size)].decode("ascii")
+                label = variable(strings[begin:strings.index(b"\0", begin, base + size)].decode("ascii"))
                 if length in storage[section]:
                     raise ValueError(f"duplicate private definition at {section}+{length:#x}")
                 storage[section][length] = label  # st_value is the offset for objects
@@ -562,7 +561,7 @@ def relocate(item, start, code, relocs, symbols, elf, sections, memory, local_ta
                     raise ValueError(f"unmapped section {storage} in {item.file}")
                 origin, size = sections[item.file, storage]
                 # IDO reports size 5 for the initialized 24-byte manager
-                # in os/pi.c. Bound references by the verified section.
+                # in os/pi_manager.c. Bound references by the verified section.
                 displacement = sym["st_value"] if named else 0
                 base = origin + displacement
                 width = ACCESS.get(word >> 26)
@@ -1229,6 +1228,7 @@ def main():
         parser.error("--all, --link, --stream, --os, --cpu and --boot select their own items")
     rows = read_table(INDEX)
     items, symbols = inventory(rows)
+    check_sources()
     asm_files, asm_units = assembly.inventory(items, read_table(assembly.INDEX))
     ids = [args.show] if args.show else args.items
     if args.assembly:
@@ -1455,6 +1455,8 @@ def main():
             link_errors += buffer_cases(sys.modules[__name__], tool, sections)
             from data_cases import exercise as data_cases
             link_errors += data_cases(sys.modules[__name__], tool, sections, memory, items, asm_units)
+            from variable_cases import exercise as variable_cases
+            link_errors += variable_cases(sys.modules[__name__], items, check)
             from cartridge_cases import exercise as cartridge_cases
             link_errors += cartridge_cases(items, sections, memory, read_table(ROOT / "docs/rom-inputs.tsv"))
             from standalone_cases import exercise as standalone_cases
@@ -1486,6 +1488,8 @@ def main():
         return 0
 
     results = program(groups, args.c_only or examples)
+    if not (selected or args.draft or args.c_only):
+        check_found()
     passed = {r.item.id for r in results if r.passed}
     failures = sorted((r for r in results if not r.passed),
                       key=lambda r: (r.error == "no source", bool(r.error), len(r.differences), r.item.address))

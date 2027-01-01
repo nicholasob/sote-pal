@@ -1,15 +1,14 @@
 #ifndef SOTE_LIBC_PRINT_H
 #define SOTE_LIBC_PRINT_H
 
-#include "routines.h"
-
 /* guess: printf formatter state, flags, and helpers inferred from PAL assembly. */
 
-#define _FSP 0x01
-#define _FPL 0x02
-#define _FMI 0x04
-#define _FNO 0x08
-#define _FZE 0x10
+/* Bits of _Pft.flags, parsed from the flag characters " +-#0". */
+#define FMT_SPACE 0x01
+#define FMT_PLUS 0x02
+#define FMT_LEFT 0x04
+#define FMT_ALT 0x08
+#define FMT_ZERO 0x10
 
 typedef char *va_list;
 typedef void *(*PrintfOutFunc)(void *, const char *, unsigned int);
@@ -19,23 +18,23 @@ typedef struct {
         long long ll;
         double ld;
     } v;
-    char *s;
-    int n0;
-    int nz0;
-    int n1;
-    int nz1;
-    int n2;
-    int nz2;
-    int prec;
-    int width;
-    unsigned int nchar;
-    unsigned int flags;
-    char qual;
+    char *s;            /* formatted digit/string slice */
+    int n0;             /* prefix length (sign, "0x", etc.) */
+    int nz0;            /* leading zero pad count after prefix */
+    int n1;             /* first slice length */
+    int nz1;            /* zero pad count after first slice */
+    int n2;             /* second slice length (fractional or exponent part) */
+    int nz2;            /* trailing zero pad count */
+    int prec;           /* requested precision, or -1 if omitted */
+    int width;          /* minimum field width */
+    unsigned int nchar; /* total characters emitted so far */
+    unsigned int flags; /* FMT_* flag bitmask */
+    char qual;          /* length modifier: 'h', 'l', 'L' or '\0' */
 } _Pft;
 
-int func_800BFFF0(char *dst, const char *fmt, ...);
-int func_800C8600(PrintfOutFunc prout, char *dst, const char *fmt, va_list args);
-void func_800CDB50(_Pft *args, char code);
-void func_800CDE50(_Pft *args, char code);
+int formatText(char *dst, const char *fmt, ...);
+int printFormat(PrintfOutFunc prout, char *dst, const char *fmt, va_list args);
+void printFormatInteger(_Pft *args, char code);
+void printFormatFloat(_Pft *args, char code);
 
 #endif

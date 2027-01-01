@@ -5,33 +5,35 @@
 
 /* guess: the routing graph shared by the path builder and actor movement. */
 #define LINK_COUNT 8
-#define LINK_NEGATIVE 1
+#define LINK_JUMP 1             /* 'IG88' jumps this way, the number in the level data is negative */
 #define NO_LINK 9999
 
-/* guess: a one-pass macro. It keeps func_800055D8 exact and gives func_8004011C its saved registers. */
-#define MARK_NEGATIVE(flag) do { (flag) |= LINK_NEGATIVE; } while (0)
+/* guess: a one-pass macro. It keeps waypointBuild exact and gives waypointsFromLevel its saved registers. */
+#define MARK_JUMP(flag) do { (flag) |= LINK_JUMP; } while (0)
 
 typedef struct Waypoint {
     int links[LINK_COUNT];
     float lengths[LINK_COUNT];  /* 0x20 */
-    int flags[LINK_COUNT];      /* 0x40, LINK_NEGATIVE if the original number was negative */
+    int flags[LINK_COUNT];      /* 0x40, LINK_JUMP or 0 */
     Vec3 position;              /* 0x60 */
 } Waypoint;
 
+/* What waypointFindNext notes for each waypoint */
 typedef struct Step {
-    int previous;
-    float distance;
+    int previous;               /* on the way from the start */
+    float distance;             /* from the start */
     int done;
 } Step;
 
+/* The nearest waypoints of a place, the first one is the nearest */
 typedef struct Nearest {
     float distances[8];
     int indices[8];             /* 0x20 */
 } Nearest;
 
-void func_800055D8(Waypoint *points, const Vec3 *positions, const int links[][LINK_COUNT],
+void waypointBuild(Waypoint *points, const Vec3 *positions, const int links[][LINK_COUNT],
                    int count);
-int func_80005724(const Waypoint *points, Step *steps, int *flag, int count, int start, int goal);
-int func_80005BA4(const Waypoint *points, int count, const Vec3 position, Area *unused, Nearest *out);
+int waypointFindNext(const Waypoint *points, Step *steps, int *flag, int count, int start, int goal);
+int waypointFindNearest(const Waypoint *points, int count, const Vec3 position, Area *unused, Nearest *out);
 
 #endif

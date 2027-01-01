@@ -6,24 +6,29 @@
 #define TERRAIN_COLUMNS 260
 #define TERRAIN_ROWS 70
 
-/* The height of a point where the ground has a hole. func_800201F4 starts below it. */
+/* The height of a point where the ground has a hole. terrainGetTopHeight starts below it. */
 #define NO_GROUND -10000.0f
 
 /* Terrain.diagonal, which way each square is cut into two triangles */
 #define DIAGONAL_FALLS 0        /* from (0, 1) to (1, 0) */
 #define DIAGONAL_RISES 1        /* from (0, 0) to (1, 1) */
 
-/* guess: names. The size 0x11C80 is the step in func_80020080. */
+/* Terrain.kind, and what to look for with terrainFindHeight and terrainGetTopHeight */
+#define TERRAIN_ANY 0
+#define TERRAIN_GROUND -1       /* all terrains of Hoth, the only level that has any */
+#define TERRAIN_CEILING 1       /* a missile explodes less than 20 below it, see missile.c. No level has one */
+
+/* A grid of heights: the ground of Hoth. The size 0x11C80 is the step in terrainFindHeight. */
 typedef struct Terrain {
-    short kind;                 /* 0x00, compared by func_80020080 and func_800201F4 */
+    short kind;                 /* 0x00, TERRAIN_GROUND or TERRAIN_CEILING */
     float maxX;                 /* 0x04 */
     float minX;                 /* 0x08 */
     float maxY;                 /* 0x0C */
     float minY;                 /* 0x10 */
     float cellX;                /* 0x14, size of a square */
     float cellY;                /* 0x18 */
-    short diagonal;             /* 0x1C */
-    float heights[TERRAIN_COLUMNS][TERRAIN_ROWS];   /* 0x20 */
+    short diagonal;             /* 0x1C, DIAGONAL_* */
+    float heights[TERRAIN_COLUMNS][TERRAIN_ROWS];   /* 0x20, or NO_GROUND */
 } Terrain;
 
 /* Rounds down, for values that are not whole. */
@@ -34,27 +39,23 @@ typedef struct Terrain {
         (out) = (x); \
     }
 
-#define COPY3(out, v) \
-    (out)[0] = (v)[0]; \
-    (out)[1] = (v)[1]; \
-    (out)[2] = (v)[2]
+extern Terrain *gTerrains;      /* loaded from the level state at +0x20 */
+extern int gTerrainCount;
 
-extern Terrain *D_800DDCE0;     /* loaded from the level state at +0x20 */
-extern int D_800DDCE4;          /* number of terrains */
-
-/* terrain.c. slope may be null like normal, it is the direction along y. */
-float func_8001F860(Terrain *terrain, float x, float y, Vec3 normal, Vec3 slope);
-float func_8001FBC4(Terrain *terrain, float x, float y, Vec3 normal, Vec3 slope);
-float func_8001FF58(Terrain *terrain, float x, float y, Vec3 normal, Vec3 slope);
-float func_8001FFE8(float x, float y, Vec3 normal, Vec3 slope);
-float func_80020080(float x, float y, Vec3 normal, Vec3 slope, Terrain **found, short kind);
-float func_800201F4(float x, float y, Vec3 normal, Vec3 slope, short kind);
+/* terrain.c. slope is the direction along y. Only terrainHeightFallingDiagonal, terrainHeightRisingDiagonal and
+ * terrainGetTopHeight allow null normal or slope. */
+float terrainHeightFallingDiagonal(Terrain *terrain, float x, float y, Vec3 normal, Vec3 slope);
+float terrainHeightRisingDiagonal(Terrain *terrain, float x, float y, Vec3 normal, Vec3 slope);
+float terrainHeightOne(Terrain *terrain, float x, float y, Vec3 normal, Vec3 slope);
+float terrainGetFirstHeight(float x, float y, Vec3 normal, Vec3 slope);
+float terrainFindHeight(float x, float y, Vec3 normal, Vec3 slope, Terrain **found, short kind);
+float terrainGetTopHeight(float x, float y, Vec3 normal, Vec3 slope, short kind);
 
 /* Terrain ray tests */
-void func_800203C4(Terrain *terrain, Vec4 plane, int column, int row, int upper);
-void func_8002057C(Terrain *terrain, Vec3 corner, int upper, Ray *ray, Vec4 plane);
-void func_80020884(Terrain *terrain, int column, int row, Ray *ray);
-float func_80020B10(Terrain *terrain, Ray *ray, Vec3 hit, Vec3 normal);
-float func_80020E50(Ray *ray, Vec3 hit, Vec3 normal);
+void terrainTriangleNormal(Terrain *terrain, Vec4 plane, int column, int row, int rightHalf);
+void terrainRaycastTriangle(Terrain *terrain, Vec3 corner, int rightHalf, Ray *ray, Vec4 plane);
+void terrainRaycastCell(Terrain *terrain, int column, int row, Ray *ray);
+float terrainRaycastOne(Terrain *terrain, Ray *ray, Vec3 hit, Vec3 normal);
+float terrainRaycast(Ray *ray, Vec3 hit, Vec3 normal);
 
 #endif

@@ -1,7 +1,8 @@
 #include "pak.h"
 
 /* guess: the file name. PAL has padding on both sides of this function. */
-int func_800C2A20(PakState *pfs, int *bytes)
+/* Counts free pages across all Controller Pak banks and stores the free byte total. */
+int pakGetFreeBytes(PakState *pfs, int *bytes)
 {
     int result;
     int i;
@@ -13,16 +14,16 @@ int func_800C2A20(PakState *pfs, int *bytes)
     if (!(pfs->status & PAK_INITIALIZED)) {
         return ERROR_INVALID;
     }
-    if (func_800C3DCC(pfs) == ERROR_NEW_PACK) {
+    if (pakCheckId(pfs) == ERROR_NEW_PACK) {
         return ERROR_NEW_PACK;
     }
 
     for (bank = 0; bank < pfs->banks; bank++) {
-        result = func_800C3EE4(pfs, &inode, FLAG_READ, bank);
+        result = pakAccessInode(pfs, &inode, FLAG_READ, bank);
         if (result != 0) {
             return result;
         }
-        first = bank > 0 ? 1 : pfs->inodeStart;
+        first = bank > 0 ? 1 : pfs->firstDataPage;
         for (i = first; i < PAGES_PER_BANK; i++) {
             if (inode.pages[i].value == PAGE_FREE) {
                 freePages++;

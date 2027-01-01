@@ -1,3 +1,4 @@
+#include "angles.h"
 #include "nan.h"
 
 /* Coefficients of the odd polynomial, by power of the square. */
@@ -23,23 +24,29 @@ static const DoubleConstant piHigh = { 3.1415926218032837 };
 static const DoubleConstant piLow = { 3.178650954705639e-08 };
 static const FloatConstant zero = { 0.0f };
 
+#define FLOAT_EXP_TOP_MASK 0x1FF
+#define MAGNITUDE_SMALL_SIN 0xE6        /* |x| = 2^-12: below this, sin(x) rounds to x */
+#define MAGNITUDE_DIRECT_SIN 0xFF       /* |x| = 1.5: below this, evaluate polynomial directly */
+#define MAGNITUDE_RANGE_LIMIT 0x136     /* Return zero for magnitudes of 2^28 or more. */
+
 #define ROUND(x) ((x) >= 0.0 ? (int)((x) + 0.5) : (int)((x) - 0.5))
 #define POLYNOMIAL(s) \
     (((coefficients[4] * (s) + coefficients[3]) * (s) + coefficients[2]) * (s) + coefficients[1])
 
+/* Returns the sine of x in radians using range reduction and a degree-9 odd polynomial. */
 float sinFloat(float x)
 {
-    double angle, square, sum, turns;
+    double angle, square, sum, piUnits;
     int halfTurns;
     int bits, magnitude;
 
     /* The exponent and the top mantissa bit, without the sign. */
     bits = *(int *)&x;
-    magnitude = (bits >> 22) & 0x1FF;
+    magnitude = (bits >> 22) & FLOAT_EXP_TOP_MASK;
 
-    if (magnitude < 0xFF) {
+    if (magnitude < MAGNITUDE_DIRECT_SIN) {
         angle = x;
-        if (magnitude >= 0xE6) {
+        if (magnitude >= MAGNITUDE_SMALL_SIN) {
             square = angle * angle;
             sum = POLYNOMIAL(square);
             return angle * square * sum + angle;
@@ -47,13 +54,13 @@ float sinFloat(float x)
         return x;
     }
 
-    if (magnitude < 0x136) {
+    if (magnitude < MAGNITUDE_RANGE_LIMIT) {
         angle = x;
-        turns = angle * inversePi.value;
-        halfTurns = ROUND(turns);
-        turns = halfTurns;
-        angle -= turns * piHigh.value;
-        angle -= turns * piLow.value;
+        piUnits = angle * inversePi.value;
+        halfTurns = ROUND(piUnits);
+        piUnits = halfTurns;
+        angle -= piUnits * piHigh.value;
+        angle -= piUnits * piLow.value;
         square = angle * angle;
         sum = POLYNOMIAL(square);
         if ((halfTurns & 1) == 0) {
@@ -63,7 +70,7 @@ float sinFloat(float x)
     }
 
     if (x != x) {
-        return D_800EF1A0.value;
+        return gNanBits.value;
     }
     return zero.value;
 }

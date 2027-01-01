@@ -106,8 +106,8 @@ def verify_references(files, objects, sections, symbols, data_units, image):
     No PAL instruction positions or counts are needed.
     """
     from bisect import bisect_right
-    from elftools.elf.elffile import ELFFile
     from sections import ACCESS, DATA_NAME, LOAD, WORD
+    from variables import ELFFile
 
     targets = {n: a for n, a in symbols.items() if DATA_NAME.fullmatch(n)}
     bounds = {}

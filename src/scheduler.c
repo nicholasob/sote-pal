@@ -1,108 +1,113 @@
-#include "os/processor.h"
-#include "sound_driver.h"
-#include "scheduler.h"
-#include "os/timer.h"
 #include "frame_time.h"
+#include "render.h"
+#include "scheduler.h"
+#include "sound_driver.h"
+#include "os/device.h"
+#include "os/processor.h"
+
+/*
+ * Shares the graphics hardware between pictures and sound. Sound goes first: a running graphics task yields to it
+ * and goes on afterwards.
+ */
 
 typedef unsigned long long OSTime;
 
-/* guess: names. The messages arrive from the events registered in func_80013788. */
-#define MESG_SP_DONE 1      /* event 4 */
-#define MESG_DP_DONE 2      /* event 9 */
-#define MESG_4 4            /* guess: handled like MESG_SP_DONE */
+/* Messages posted to gSchedulerQueue by the registered SP and DP events. */
+#define MESG_SP_DONE 1
+#define MESG_DP_DONE 2
+#define MESG_4 4            /* handled like MESG_SP_DONE, no sender found */
 
-/* Microseconds between calls, and the wait before another try. */
+#define SCHEDULER_QUEUE_SIZE 20
+
+/* Microseconds between audio frames (~48.8 ms), and the retry wait when the FIFO is full (~24.4 ms). */
 #define FRAME_TIME 0xBEB6
 #define RETRY_TIME 0x5F5B
 
-#define CYCLES_TO_USEC(cycles) ((OSTime)(cycles) * 1000000 / D_800E90F0)
-
-int D_800D3E80 = 1;      /* guess: the graphics task has finished */
-int D_800D3E84 = 0;      /* guess: a graphics task is running */
-int D_800D3E88 = 0;      /* guess: a yield was requested */
-int D_800D3E8C = 0;      /* guess: the graphics task has yielded */
-int D_800D3E90 = 0;      /* guess: an audio task owns the signal processor */
-int D_800D3E94 = 0;      /* guess: the audio task has finished */
-int D_800D3E98 = 0;      /* guess: the yield request was answered */
-int D_800D3E9C = 1;      /* signal processor busy */
-int D_800D3EA0 = 1;      /* display processor busy */
-int D_800D3EA4 = 0;
-int D_800D3EA8 = 0;
-OSTime D_800D3EB0 = 0;   /* time now in microseconds */
-OSTime D_800D3EB8 = 0;   /* time at the previous call */
-OSTime D_800D3EC0 = 0;   /* time of the next periodic call */
-OSMesgQueue D_801145C0;
-OSMesg D_801145D8[20];
+int gGraphicsDone = 1;              /* the graphics task has finished */
+int gGraphicsRunning = 0;           /* a graphics task is currently running on the SP */
+int gYieldRequested = 0;            /* a yield of the graphics task was requested */
+int gGraphicsYielded = 0;           /* the graphics task yielded and must be resumed after audio */
+int gAudioOwnsSignalProcessor = 0;  /* an audio task owns the signal processor */
+int gAudioDone = 0;                 /* the audio task has finished */
+int gYieldAnswered = 0;             /* the graphics yield request was answered */
+int gSignalProcessorClaimed = 1;    /* blocks another claim until signalProcessorRelease */
+int gDisplayProcessorClaimed = 1;   /* blocks another claim until displayProcessorRelease */
+int D_800D3EA4 = 0;                 /* cleared at the end of schedulerRunAudio, no reads found */
+int D_800D3EA8 = 0;                 /* cleared in displayProcessorClaim; never read in PAL */
+OSTime gSchedulerTime = 0;          /* time now in microseconds */
+OSTime gSchedulerPreviousTime = 0;  /* time at the previous call */
+OSTime gAudioNextTime = 0;          /* audio deadline in microseconds */
+OSMesgQueue gSchedulerQueue;        /* event queue receiving signal and display processor completion messages */
+OSMesg gSchedulerMessages[SCHEDULER_QUEUE_SIZE]; /* backing message slots for the scheduler event queue */
 
 /* guess: a trace hook, left empty. The callers pass a place number and zero. */
-void func_80013320(int place, int value)
+void tracePlace(int place, int value)
 {
 }
 
 /* Wait until the signal processor is free and claim it. */
-void func_8001332C(void)
+void signalProcessorClaim(void)
 {
-    func_80013320(61, 0);
-    while (D_800D3E9C != 0) {
-        func_800135D0();
-        func_80013424();
+    tracePlace(61, 0);
+    while (gSignalProcessorClaimed != 0) {
+        schedulerPoll();
+        audioRunWhenDue();
     }
-    func_80013320(62, 0);
-    D_800D3E9C = 1;
+    tracePlace(62, 0);
+    gSignalProcessorClaimed = 1;
 }
 
-void func_80013398(void)
+void signalProcessorRelease(void)
 {
-    D_800D3E9C = 0;
+    gSignalProcessorClaimed = 0;
 }
 
 /* Wait until the display processor is free and claim it. */
-void func_800133A4(void)
+void displayProcessorClaim(void)
 {
-    func_80013320(63, 0);
-    while (D_800D3EA0 != 0) {
-        func_800135D0();
-        func_80013424();
+    tracePlace(63, 0);
+    while (gDisplayProcessorClaimed != 0) {
+        schedulerPoll();
+        audioRunWhenDue();
     }
     D_800D3EA8 = 0;
-    func_80013320(64, 0);
-    D_800D3EA0 = 1;
+    tracePlace(64, 0);
+    gDisplayProcessorClaimed = 1;
 }
 
-void func_80013418(void)
+void displayProcessorRelease(void)
 {
-    D_800D3EA0 = 0;
+    gDisplayProcessorClaimed = 0;
 }
 
-/* Read the clock and run the periodic work once its time has come. */
-void func_80013424(void)
+/* Reads the clock and makes the next piece of sound once its time has come, one per call. */
+void audioRunWhenDue(void)
 {
-    D_800D3EB8 = D_800D3EB0;
-    D_800D3EB0 = CYCLES_TO_USEC(func_800BAD48());
-    if (D_800D3EB0 < D_800D3EB8) {
-        D_800D3EB0 = D_800D3EB8;
+    gSchedulerPreviousTime = gSchedulerTime;
+    gSchedulerTime = CYCLES_TO_USEC(counterRead());
+    if (gSchedulerTime < gSchedulerPreviousTime) {
+        gSchedulerTime = gSchedulerPreviousTime;
     }
-    if (D_800D3EC0 == 0) {
-        D_800D3EC0 = D_800D3EB0 + FRAME_TIME;
+    if (gAudioNextTime == 0) {
+        gAudioNextTime = gSchedulerTime + FRAME_TIME;
     }
-    if (D_800D3EC0 < D_800D3EB0) {
-        /* func_800C08C0 reads the audio status register; bit 31 means its queue is full. */
-        if (func_800C08C0() & 0x80000000) {
-            D_800D3EC0 += RETRY_TIME;
+    if (gAudioNextTime < gSchedulerTime) {
+        if (audioGetStatus() & AUDIO_STATUS_FULL) {
+            gAudioNextTime += RETRY_TIME;
         } else {
-            func_80006198();
-            D_800D3EC0 += FRAME_TIME;
+            audioRunFrame();
+            gAudioNextTime += FRAME_TIME;
         }
     }
 }
 
 /* Handle every message that is waiting. */
-void func_800135D0(void)
+void schedulerPoll(void)
 {
     OSMesg msg;
     int result;
 
-    result = func_800BE6E0(&D_801145C0, &msg, 0);
+    result = messageReceive(&gSchedulerQueue, &msg, QUEUE_NO_WAIT);
     if (result == -1) {
         return;
     }
@@ -110,110 +115,111 @@ void func_800135D0(void)
         switch ((int)msg) {
         case MESG_SP_DONE:
         case MESG_4:
-            func_80013320(5, 0);
-            if (D_800D3E90 != 0) {
-                D_800D3E94 = 1;
-                func_80013320(100, 0);
-            } else if (D_800D3E88 != 0) {
-                D_800D3E88 = 0;
-                if (func_800C08D0(D_80194610) == TASK_YIELDED) {
-                    D_800D3E8C = 1;
-                    D_800D3E84 = 0;
-                    func_80013320(200, 0);
+            tracePlace(5, 0);
+            if (gAudioOwnsSignalProcessor != 0) {
+                gAudioDone = 1;
+                tracePlace(100, 0);
+            } else if (gYieldRequested != 0) {
+                gYieldRequested = 0;
+                if (coprocessorTaskDidYield(gGraphicsTask) == TASK_YIELDED) {
+                    gGraphicsYielded = 1;
+                    gGraphicsRunning = 0;
+                    tracePlace(200, 0);
                 } else {
-                    func_80013320(300, 0);
+                    tracePlace(300, 0);
                 }
-                D_800D3E98 = 1;
-            } else if (D_800D3E84 != 0) {
-                D_800D3E80 = 1;
-                D_800D3E84 = 0;
-                func_80013398();
-                func_80013320(400, 0);
+                gYieldAnswered = 1;
+            } else if (gGraphicsRunning != 0) {
+                gGraphicsDone = 1;
+                gGraphicsRunning = 0;
+                signalProcessorRelease();
+                tracePlace(400, 0);
             } else {
-                func_80013320(500, 0);
+                tracePlace(500, 0);
             }
             break;
         case MESG_DP_DONE:
-            func_80013418();
-            func_80013320(2000, 0);
+            displayProcessorRelease();
+            tracePlace(2000, 0);
             break;
         }
-        result = func_800BE6E0(&D_801145C0, &msg, 0);
+        result = messageReceive(&gSchedulerQueue, &msg, QUEUE_NO_WAIT);
         if (result == -1) {
             return;
         }
     } while (1);
 }
 
-void func_80013788(void)
+/* Initializes the scheduler clock, event queue and signal and display completion events. */
+void schedulerInit(void)
 {
-    D_800D3EB0 = CYCLES_TO_USEC(func_800BAD48());
-    func_800BE940(&D_801145C0, D_801145D8, 20);
-    func_800C0950(4, &D_801145C0, (OSMesg)MESG_SP_DONE);
-    func_800C0950(9, &D_801145C0, (OSMesg)MESG_DP_DONE);
+    gSchedulerTime = CYCLES_TO_USEC(counterRead());
+    messageQueueInit(&gSchedulerQueue, gSchedulerMessages, SCHEDULER_QUEUE_SIZE);
+    eventSetMessage(EVENT_SP_TASK, &gSchedulerQueue, (OSMesg)MESG_SP_DONE);
+    eventSetMessage(EVENT_DP, &gSchedulerQueue, (OSMesg)MESG_DP_DONE);
 }
 
 /* Start the graphics task, or resume it. */
-void func_80013828(void)
+void schedulerStartGraphics(void)
 {
-    while (D_800D3E90 != 0) {
-        func_80013424();
-        func_800135D0();
+    while (gAudioOwnsSignalProcessor != 0) {
+        audioRunWhenDue();
+        schedulerPoll();
     }
-    D_800D3E80 = 0;
-    D_800D3E84 = 1;
-    func_800BF320();
-    func_800C0ADC(D_80194610);
-    func_800C0C3C(D_80194610);
-    func_80013320(1, 0);
+    gGraphicsDone = 0;
+    gGraphicsRunning = 1;
+    cacheWriteBackAllData();
+    coprocessorTaskLoad(gGraphicsTask);
+    coprocessorTaskStart(gGraphicsTask);
+    tracePlace(1, 0);
 }
 
 /* Run an audio task to its end. */
-void func_800138B4(SpTask *task)
+void schedulerRunAudio(SpTask *task)
 {
-    func_800C0ADC(task);
-    func_800C0C3C(task);
-    func_80013320(35, 0);
-    while (D_800D3E94 == 0) {
-        func_800135D0();
+    coprocessorTaskLoad(task);
+    coprocessorTaskStart(task);
+    tracePlace(35, 0);
+    while (gAudioDone == 0) {
+        schedulerPoll();
     }
     D_800D3EA4 = 0;
 }
 
 /* Make the graphics task yield before an audio task. */
-void func_8001391C(void)
+void schedulerBeginAudio(void)
 {
-    func_80013320(32, 0);
-    D_800D3E94 = 0;
-    if (D_800D3E84 != 0) {
-        func_80013320(33, 0);
-        func_800C0C80();
-        D_800D3E88 = 1;
-        D_800D3E98 = 0;
-        while (D_800D3E98 == 0) {
-            func_800135D0();
+    tracePlace(32, 0);
+    gAudioDone = 0;
+    if (gGraphicsRunning != 0) {
+        tracePlace(33, 0);
+        coprocessorTaskYield();
+        gYieldRequested = 1;
+        gYieldAnswered = 0;
+        while (gYieldAnswered == 0) {
+            schedulerPoll();
         }
-        D_800D3E98 = 0;
-        func_80013320(34, 0);
+        gYieldAnswered = 0;
+        tracePlace(34, 0);
     }
-    D_800D3E90 = 1;
+    gAudioOwnsSignalProcessor = 1;
 }
 
-/* After an audio task: resume a graphics task that yielded. */
-void func_800139B8(void)
+/* Resume a yielded task or release the SP if graphics finished while the yield was pending. */
+void schedulerEndAudio(void)
 {
-    D_800D3E90 = 0;
-    if (D_800D3E8C != 0) {
-        D_800D3E8C = 0;
-        func_80013320(4441, 0);
-        func_80013828();
+    gAudioOwnsSignalProcessor = 0;
+    if (gGraphicsYielded != 0) {
+        gGraphicsYielded = 0;
+        tracePlace(4441, 0);
+        schedulerStartGraphics();
     } else {
-        func_80013320(4442, 0);
-        if (D_800D3E80 == 0) {
-            func_80013320(4443, 0);
-            D_800D3E80 = 1;
-            D_800D3E84 = 0;
-            func_80013398();
+        tracePlace(4442, 0);
+        if (gGraphicsDone == 0) {
+            tracePlace(4443, 0);
+            gGraphicsDone = 1;
+            gGraphicsRunning = 0;
+            signalProcessorRelease();
         }
     }
 }

@@ -15,11 +15,11 @@ SIZE = 512
 SLOT = 0x7A
 BLOCK = 8
 
-UNITS = {"src/savegame.c", "src/os/format.c", "src/libc/print.c", "src/libc/string.c",
+UNITS = {"src/save_and_input.c", "src/os/format.c", "src/libc/print.c", "src/libc/string.c",
          "src/libc/wide_integer.c", "src/libc/wide_float.c",
-         "src/os/controller_io.c", "src/os/controller_query.c", "src/os/eeprom_probe.c", "src/os/eeprom_store.c",
-         "src/os/eeprom.c", "src/os/eeprom_read.c", "src/os/eeprom_io.c",
-         "src/os/initialize.c"}
+         "src/os/controller_io.c", "src/os/controller_query.c", "src/os/eeprom_probe.c", "src/os/eeprom_write.c",
+         "src/os/eeprom_read.c", "src/os/eeprom_read_block.c", "src/os/eeprom_write_block.c",
+         "src/os/system_init.c"}
 CLOCK = {0x80013320, 0x80013424, 0x800192D0, 0x800B97D0, 0x800BAD48, 0x800C08C0}
 
 

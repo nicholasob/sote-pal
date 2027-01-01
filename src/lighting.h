@@ -10,7 +10,7 @@
  */
 typedef struct LightSample {
     int depth;                  /* difference in height, truncated to an integer */
-    int isWater;                /* guess: shallow light volumes mark water */
+    int isWater;                /* A depth below six enables the underwater test in human.c. */
     float angle;
 } LightSample;
 

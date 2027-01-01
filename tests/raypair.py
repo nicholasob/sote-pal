@@ -4,11 +4,11 @@ import struct
 from linked import CallBuffers, guarded_calls
 from resources import RAM, STACK
 
-TRAIN_SIGHT = 0x800AF074        # func_800AF074 (src/train_troop.c)
-FOOT_SIGHT = 0x800B1EE4         # func_800B1EE4 (src/troop_motion.c)
+TRAIN_SIGHT = 0x800AF074        # func_800AF074 (src/train_trooper.c)
+FOOT_SIGHT = 0x800B1EE4         # func_800B1EE4 (src/trooper.c)
 VEC3_SCALE = 0x8000F2C8         # vec3Scale (src/geometry.c)
-SQRT_FLOAT = 0x800BE510         # sqrtf (src/main/800BE510.c)
-MIN_FACING_ADDR = 0x800EE9E4    # -0.2f in src/troop_motion.c .rodata
+SQRT_FLOAT = 0x800BE510         # sqrtf (src/math/sqrt.c)
+MIN_FACING_ADDR = 0x800EE9E4    # -0.2f in src/trooper.c .rodata
 
 ROUTINES = {TRAIN_SIGHT, FOOT_SIGHT, VEC3_SCALE, SQRT_FLOAT}
 
@@ -20,7 +20,7 @@ AREA_SIZE = 0x20
 NODE_SIZE = 0x20
 
 PROP_SHOWN = 0x0002
-PROP_OFF = 0x1000
+ACTOR_OFF = 0x1000
 
 
 def _train_cases(area, target):
@@ -52,9 +52,9 @@ def _foot_cases(area, target, home, node):
         ("home not shown (0)", area, target, home, node, 0, *base[5:], 0),
         ("home missing PROP_SHOWN bit", area, target, home, node, 0x7FFD, *base[5:], 0),
         ("home PROP_SHOWN with sign bit", area, target, home, node, -0x7FFE, *base[5:], 1),
-        ("home PROP_OFF set", area, target, home, node, PROP_SHOWN, PROP_OFF, *base[6:], 0),
-        ("home PROP_OFF with sign bit", area, target, home, node, PROP_SHOWN, -0x7000, *base[6:], 0),
-        ("home other flags set, PROP_OFF clear", area, target, home, node, PROP_SHOWN, -0x1001, *base[6:], 1),
+        ("home ACTOR_OFF set", area, target, home, node, PROP_SHOWN, ACTOR_OFF, *base[6:], 0),
+        ("home ACTOR_OFF with sign bit", area, target, home, node, PROP_SHOWN, -0x7000, *base[6:], 0),
+        ("home other flags set, ACTOR_OFF clear", area, target, home, node, PROP_SHOWN, -0x1001, *base[6:], 1),
         ("exact boundary distSq==2*sight", area, target, home, node, PROP_SHOWN, 0, 0,
          (0.0, 1.0, 0.0), (0.0, 0.0, 0.0), (6.0, 8.0, 0.0), 50.0, 1),
         ("just outside kind 0", area, target, home, node, PROP_SHOWN, 0, 0,

@@ -11,22 +11,39 @@
 #define PAK_NAME_SIZE 16
 #define PAK_EXTENSION_SIZE 4
 
+/* Transfer direction flags for pakReadWriteFile and pakAccessInode. */
 #define FLAG_READ 0
 #define FLAG_WRITE 1
+
+/* Bits of PakState.status. */
 #define PAK_INITIALIZED 1
 #define PAK_CORRUPTED 2
+
+/* Special values of PageLink.value. */
 #define PAGE_END 1
 #define PAGE_FREE 3
 
+/* Sentinel bank index when no bank inode has been loaded yet. */
+#define PAK_NO_BANK 0xFF
+
+/* Bits of PakId.deviceId. */
+#define DEVICE_PRESENT 1
+#define PAK_DEVICE_ID_MASK 0xFFFE       /* preserves upper deviceId bits when updating DEVICE_PRESENT */
+
+/* Bits of DirEntry.status. */
+#define DIR_STATUS_WRITTEN 2
+
+/* Error codes returned by Controller Pak routines. */
 #define ERROR_NO_PAK 1
 #define ERROR_NEW_PACK 2
 #define ERROR_INCONSISTENT 3
 #define ERROR_TRANSFER 4
 #define ERROR_INVALID 5
+#define ERROR_NOT_WRITTEN 6
 #define ERROR_ID_FATAL 10
 #define ERROR_DEVICE 11
 
-/* guess: filesystem state populated by func_800C3BC8. */
+/* guess: filesystem state populated by pakLoadId. */
 typedef struct {
     int status;
     OSMesgQueue *queue;
@@ -38,7 +55,7 @@ typedef struct {
     int inodeTable;
     int inodeMirror;
     int dirTable;
-    int inodeStart;
+    int firstDataPage;
     unsigned char banks;
     unsigned char activeBank;
 } PakState;
@@ -70,7 +87,8 @@ typedef struct {
     PageLink pages[PAGES_PER_BANK]; /* pages[0].at.page holds the checksum */
 } Inode;
 
-/* guess: cached table and a map of banks linking to each group of four pages. */
+/* A page table in memory, and a map of the other banks that link to each group of four pages.
+ * Bank numbers count modulo 8. */
 #define MAP_SIZE 256
 typedef struct {
     Inode inode;
@@ -91,50 +109,50 @@ typedef struct {
 } DirEntry;
 
 typedef struct {
-    int fileSize;
+    unsigned int fileSize;
     unsigned int gameCode;
     unsigned short companyCode;
     unsigned char extension[PAK_EXTENSION_SIZE];
     unsigned char name[PAK_NAME_SIZE];
 } PakFileState;
 
-extern PifMemory D_80197D20;
+extern PifMemory gPakBuffer;
 
-int func_800C24C0(OSMesgQueue *queue, PakState *pak, int channel);
-int func_800C2564(OSMesgQueue *queue, int channel);
-int func_800C2640(PakState *pak, int *capacity, int *used);
-int func_800C2770(PakState *pak, int fileNo, PakFileState *state);
-int func_800C2A20(PakState *pak, int *bytes);
-int func_800C2BD0(PakState *pak, unsigned short company, unsigned int game,
+int pakInit(OSMesgQueue *queue, PakState *pak, int channel);
+int pakCheckChannel(OSMesgQueue *queue, int channel);
+int pakCountFiles(PakState *pak, int *capacity, int *used);
+int pakGetFileState(PakState *pak, int fileNo, PakFileState *state);
+int pakGetFreeBytes(PakState *pak, int *bytes);
+int pakDeleteFile(PakState *pak, unsigned short company, unsigned int game,
                   const unsigned char *name, const unsigned char *extension);
-int func_800C2E50(PakState *pak, Inode *inode, unsigned char first, unsigned short *sum,
-                  unsigned char bank, PageLink *next, int releaseFirst);
-int func_800C3054(PakState *pak, unsigned char page, unsigned short *sum, unsigned char bank);
-int func_800CC4D0(PakState *pak, unsigned short company, unsigned int game,
-                  const unsigned char *name, const unsigned char *extension, int *fileNo);
+int pakFreeBankPages(PakState *pak, Inode *inode, unsigned char first, unsigned short *sum,
+                     unsigned char bank, PageLink *next, int releaseFirst);
+int pakSumPage(PakState *pak, unsigned char page, unsigned short *sum, unsigned char bank);
+int pakFindFile(PakState *pak, unsigned short company, unsigned int game,
+                const unsigned char *name, const unsigned char *extension, int *fileNo);
 
-unsigned short func_800C35A0(unsigned char *data, int length);
-int func_800C361C(unsigned short *data, unsigned short *sum, unsigned short *invertedSum);
-int func_800C3718(PakState *pak, PakId *oldId, PakId *newId);
-int func_800C3A64(PakState *pak, PakId *id);
-int func_800C3BC8(PakState *pak);
-int func_800C3DCC(PakState *pak);
-int func_800C3EE4(PakState *pak, Inode *inode, unsigned char flag, unsigned char bank);
+unsigned short pakSumBytes(unsigned char *data, int length);
+int pakComputeIdChecksums(unsigned short *data, unsigned short *sum, unsigned short *invertedSum);
+int pakRebuildId(PakState *pak, PakId *oldId, PakId *newId);
+int pakRepairId(PakState *pak, PakId *id);
+int pakLoadId(PakState *pak);
+int pakCheckId(PakState *pak);
+int pakAccessInode(PakState *pak, Inode *inode, unsigned char flag, unsigned char bank);
 
-int func_800C4180(PakState *pak);
-int func_800C41F0(OSMesgQueue *queue, int channel, unsigned short address, unsigned char *buffer);
-void func_800C441C(int channel, unsigned short address);
-int func_800C4580(OSMesgQueue *queue, int channel, unsigned short address, unsigned char *buffer, int force);
-void func_800C47A4(int channel, unsigned short address, unsigned char *buffer);
-unsigned char func_800CC670(unsigned short address);
-unsigned char func_800CC720(unsigned char *data);
+int pakSelectBank(PakState *pak);
+int pakReadBlock(OSMesgQueue *queue, int channel, unsigned short address, unsigned char *buffer);
+void pakBuildReadPacket(int channel, unsigned short address);
+int pakWriteBlock(OSMesgQueue *queue, int channel, unsigned short address, unsigned char *buffer, int force);
+void pakBuildWritePacket(int channel, unsigned short address, unsigned char *buffer);
+unsigned char pakAddressCrc(unsigned short address);
+unsigned char pakBlockCrc(unsigned char *data);
 
-int func_800CB730(PakState *pak);
-int func_800CBD1C(PakState *pak, InodeCache *cache);
-int func_800CC000(PakState *pak, PageLink link, InodeCache *cache);
-int func_800CC1A0(OSMesgQueue *queue, unsigned char *present);
-void func_800CC33C(unsigned char command);
-void func_800CC414(unsigned char *present, ControllerStatus *status);
+int pakRepairFilesystem(PakState *pak);
+int pakBuildLinkMap(PakState *pak, InodeCache *cache);
+int pakCountPageLinks(PakState *pak, PageLink link, InodeCache *cache);
+int pakQueryPresent(OSMesgQueue *queue, unsigned char *present);
+void pakBuildStatusPacket(unsigned char command);
+void pakParseStatus(unsigned char *responding, ControllerStatus *status);
 
 /* The caller keeps the last error code in result. */
 #define PAK_CHECK(call) \
@@ -145,7 +163,7 @@ void func_800CC414(unsigned char *present, ControllerStatus *status);
 #define PAK_SELECT_FIRST_BANK(pak) \
     if ((pak)->activeBank != 0) { \
         (pak)->activeBank = 0; \
-        PAK_CHECK(func_800C4180(pak)) \
+        PAK_CHECK(pakSelectBank(pak)) \
     }
 
 #endif

@@ -1,36 +1,14 @@
+#include "memory.h"
 #include "vi_modes.h"
 
-#define STATE_X_SCALE 0x02
-#define STATE_Y_SCALE 0x04
-#define STATE_BLACK 0x20
-#define STATE_REPEAT_LINE 0x40
-#define STATE_FADE 0x80
-
+/* Bitfields of VI_X_SCALE_REG / VI_Y_SCALE_REG: 2.10 scale and 10-bit subpixel offset. */
 #define SCALE_MASK 0xFFF
 #define OFFSET_MASK 0x3FF0000
 
-#define VI_REG(offset) (*(volatile unsigned int *)(0xA4400000 + (offset)))
-#define VI_CONTROL_REG VI_REG(0x00)
-#define VI_ORIGIN_REG VI_REG(0x04)
-#define VI_WIDTH_REG VI_REG(0x08)
-#define VI_INTERRUPT_REG VI_REG(0x0C)
-#define VI_CURRENT_REG VI_REG(0x10)
-#define VI_BURST_REG VI_REG(0x14)
-#define VI_V_SYNC_REG VI_REG(0x18)
-#define VI_H_SYNC_REG VI_REG(0x1C)
-#define VI_LEAP_REG VI_REG(0x20)
-#define VI_H_START_REG VI_REG(0x24)
-#define VI_V_START_REG VI_REG(0x28)
-#define VI_V_BURST_REG VI_REG(0x2C)
-#define VI_X_SCALE_REG VI_REG(0x30)
-#define VI_Y_SCALE_REG VI_REG(0x34)
+VideoMode gVideoNtscMode = VI_LOW(VI_NTSC_DEFAULT, 0x311E);
 
-/* guess: the separate NTSC default is selected by func_800C12A0. */
-VideoMode D_800E9E40 = VI_LOW(VI_NTSC_DEFAULT, 0x311E);
-
-extern unsigned int func_800BEBC0(void *address);
-
-void func_800CA980(void)
+/* Applies the staged video context to hardware registers and swaps current and next. */
+void videoSwapContext(void)
 {
     register VideoMode *mode;
     register VideoContext *state;
@@ -39,10 +17,10 @@ void func_800CA980(void)
     unsigned int scale;
     unsigned int field = 0;
 
-    state = D_800E9164;
+    state = gVideoNextContext;
     mode = state->mode;
     field = VI_CURRENT_REG & 1;
-    origin = func_800BEBC0(state->buffer) + mode->fields[field].origin;
+    origin = addressToPhysical(state->buffer) + mode->fields[field].origin;
     if (state->state & STATE_X_SCALE) {
         state->x.scale |= mode->xScale & ~SCALE_MASK;
     } else {
@@ -61,11 +39,11 @@ void func_800CA980(void)
     }
     if (state->state & STATE_REPEAT_LINE) {
         state->y.scale = 0;
-        origin = func_800BEBC0(state->buffer);
+        origin = addressToPhysical(state->buffer);
     }
-    if (state->state & STATE_FADE) {
+    if (state->state & STATE_REPEAT_LINE_OFFSET) {
         state->y.scale = (state->y.offset << 16) & OFFSET_MASK;
-        origin = func_800BEBC0(state->buffer);
+        origin = addressToPhysical(state->buffer);
     }
 
     VI_ORIGIN_REG = origin;
@@ -82,7 +60,7 @@ void func_800CA980(void)
     VI_Y_SCALE_REG = state->y.scale;
     VI_CONTROL_REG = state->control;
 
-    D_800E9164 = D_800E9160;
-    D_800E9160 = state;
-    *D_800E9164 = *D_800E9160;
+    gVideoNextContext = gVideoCurrentContext;
+    gVideoCurrentContext = state;
+    *gVideoNextContext = *gVideoCurrentContext;
 }

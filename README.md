@@ -50,6 +50,7 @@ The 23 [assembly routines](docs/assembly.tsv) are low-level system code. Setup e
 
 ## Explore the project
 
+- [Source map](docs/source.md) shows which file holds which part of the game.
 - [Build and troubleshooting](docs/build.md) covers setup, inputs, output maps and checks.
 - [Modding](docs/modding.md) covers editing the player's full-health value and resizing a function.
 - [Verification](docs/verification.md) explains the IDO link, MIPS tests and analysis tools.

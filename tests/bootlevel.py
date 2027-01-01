@@ -162,7 +162,7 @@ def synthetic_level(base=LEVEL_DEST, *, clear_color=False, scene=False, third=Tr
         struct.pack_into(">I", data, off, val & U32)
         marked.add(off >> 2)
 
-    # LevelState header fields (+0x000..+0x2A7)
+    # LevelFile header fields (+0x000..+0x2A7)
     set_ptr(0x000, camera_off)
     for i in range(CAMERA_COUNT):
         off = camera_off + CAMERA_SIZE * i
@@ -187,7 +187,7 @@ def synthetic_level(base=LEVEL_DEST, *, clear_color=False, scene=False, third=Tr
         struct.pack_into(">h", data, 0x2CC + 2 * i, 40 + i)    # particleFirst
         struct.pack_into(">h", data, 0x2D8 + 2 * i, 50 + i)    # particleNext
         struct.pack_into(">h", data, 0x2E4 + 2 * i, 60 + i)    # particleLast
-    # NodeState (+0x2F0..+0xFEB) + near/far/fov (+0xFEC..+0xFF7)
+    # LevelState (+0x2F0..+0xFEB) + near/far/fov (+0xFEC..+0xFF7)
     struct.pack_into(">3f", data, 0x2F0, 1.0, 2.0, 3.0)
     # Keep stars off. Bit 1 requests a color clear in addition to the depth clear.
     flags = (4 if third else 0) | (2 if clear_color else 0)

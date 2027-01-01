@@ -1,20 +1,12 @@
-#include "os/processor.h"
 #include "sound.h"
+#include "os/processor.h"
 
-extern void func_800C7CDC(ALEventQueue *evtq, ALEvent *evt, int delta);
-extern int func_800C7E00(ALEventQueue *evtq, ALEvent *evt);
-extern void func_800C7E8C(ALEventQueue *evtq, ALEventListItem *items, int itemCount);
-extern void func_800C7F00(Synth *drvr, Player *client);
-extern int func_800C8038(Synth *drvr, Voice *voice, VoiceConfig *vc);
-extern void func_800C8180(Synth *drvr, Voice *voice, void *table);
-extern void func_800C8210(Synth *drvr, Voice *voice, unsigned char pan);
-extern void func_800C82A0(Synth *drvr, Voice *voice, short volume, int t);
-extern void func_800C8340(Synth *drvr, Voice *voice, float pitch);
-extern void func_800C83D0(Synth *drvr, Voice *voice, unsigned char fxmix);
-extern void func_800C8470(Synth *drvr, Voice *voice);
-extern void func_800C84F0(Synth *drvr, Voice *voice);
+extern void synthAddPlayer(Synth *drvr, Player *client);
+extern int synthVoiceAllocate(Synth *drvr, Voice *voice, VoiceConfig *vc);
+extern void synthVoiceSetVolume(Synth *drvr, Voice *voice, short volume, int t);
 
-static void func_800BF350(ALEventQueue *evtq, ALSoundState *state)
+/* Removes all pending events targeting sound state while preserving later events' relative timing. */
+static void audioEventQueueFlushSound(ALEventQueue *evtq, ALSoundState *state)
 {
     Link *thisNode;
     Link *nextNode;
@@ -22,7 +14,7 @@ static void func_800BF350(ALEventQueue *evtq, ALSoundState *state)
     ALEventListItem *nextItem;
     int mask;
 
-    mask = func_800C85A0(1);
+    mask = interruptsSetMask(CPU_INTR_MASK_NONE);
 
     thisNode = evtq->allocList.next;
     while (thisNode != 0) {
@@ -33,31 +25,33 @@ static void func_800BF350(ALEventQueue *evtq, ALSoundState *state)
             if (nextItem != 0) {
                 nextItem->delta += thisItem->delta;
             }
-            func_800BE880(thisNode);
-            func_800BE8B0(thisNode, &evtq->freeList);
+            audioLinkRemove(thisNode);
+            audioLinkInsert(thisNode, &evtq->freeList);
         }
         thisNode = nextNode;
     }
 
-    func_800C85A0(mask);
+    interruptsSetMask(mask);
 }
 
-static int func_800BF3CC(int time, float pitch)
+/* Scales an envelope duration by inverse pitch, clamping overflow to 0x7FFFFFFF. */
+static int soundPlayerScaleTime(int time, float pitch)
 {
-    double tmp = (float)time / pitch;
+    double scaled = (float)time / pitch;
     int delta;
 
-    if (tmp > 2147483647.0) {
+    if (scaled > 2147483647.0) {
         delta = 0x7FFFFFFF;
     } else {
-        delta = (int)tmp;
+        delta = (int)scaled;
     }
     return delta;
 }
 
-static void func_800BF3D4(ALSndPlayer *sndp, ALEvent *evt)
+/* Handles one sound player event to start, stop, modulate or advance envelopes on a voice. */
+static void soundPlayerHandleEvent(ALSndPlayer *player, ALEvent *evt)
 {
-    VoiceConfig vc;
+    VoiceConfig voiceConfig;
     ALSound *sound;
     Voice *voice;
     unsigned char pan;
@@ -66,7 +60,7 @@ static void func_800BF3D4(ALSndPlayer *sndp, ALEvent *evt)
     int delta;
     short vol;
     ALSoundState *state;
-    short panTmp;
+    short mixedPan;
     int decayVol;
 
     state = evt->msg.generic.snd;
@@ -74,27 +68,28 @@ static void func_800BF3D4(ALSndPlayer *sndp, ALEvent *evt)
     voice = &state->voice;
 
     switch (evt->type) {
-        case 0:
-            if (state->state != 0) {
+        case AUDIO_EVENT_PLAY:
+            if (state->state != PLAYBACK_STOPPED) {
                 return;
             }
             if (sound == 0) {
                 return;
             }
-            vc.fxBus = 0;
-            vc.priority = state->priority;
-            vc.unityPitch = 0;
+            voiceConfig.fxBus = 0;
+            voiceConfig.priority = state->priority;
+            voiceConfig.unityPitch = 0;
 
-            func_800C8038(sndp->drvr, voice, &vc);
+            synthVoiceAllocate(player->drvr, voice, &voiceConfig);
 
             vol = (sound->envelope->attackVolume * state->vol) / 127;
 
-            panTmp = state->pan + sound->samplePan - 64;
-            if (panTmp <= 0) {
-                panTmp = 0;
+            /* Combine player pan and sample pan around center (64), clamped to 0..127. */
+            mixedPan = state->pan + sound->samplePan - 64;
+            if (mixedPan <= 0) {
+                mixedPan = 0;
             }
-            if (panTmp < 127) {
-                pan = (unsigned char)panTmp;
+            if (mixedPan < 127) {
+                pan = (unsigned char)mixedPan;
             } else {
                 pan = 127;
             }
@@ -102,155 +97,161 @@ static void func_800BF3D4(ALSndPlayer *sndp, ALEvent *evt)
             pitch = state->pitch;
             delta = sound->envelope->attackTime;
 
-            func_800C8180(sndp->drvr, voice, sound->wavetable);
-            state->state = 1;
-            func_800C8210(sndp->drvr, voice, pan);
-            func_800C82A0(sndp->drvr, voice, vol, delta);
-            func_800C8340(sndp->drvr, voice, pitch);
-            func_800C83D0(sndp->drvr, voice, state->fxMix);
+            /* Pitch scales the wait until decay. The attack ramp uses the original duration. */
+            synthVoiceStart(player->drvr, voice, sound->wavetable);
+            state->state = PLAYBACK_PLAYING;
+            synthVoiceSetPan(player->drvr, voice, pan);
+            synthVoiceSetVolume(player->drvr, voice, vol, delta);
+            synthVoiceSetPitch(player->drvr, voice, pitch);
+            synthVoiceSetEffectMix(player->drvr, voice, state->fxMix);
 
-            updateEvt.type = 6;
+            updateEvt.type = AUDIO_EVENT_DECAY;
             updateEvt.msg.generic.snd = state;
-            delta = func_800BF3CC(sound->envelope->attackTime, state->pitch);
-            func_800C7CDC(&sndp->evtq, &updateEvt, delta);
+            delta = soundPlayerScaleTime(sound->envelope->attackTime, state->pitch);
+            audioEventQueuePost(&player->evtq, &updateEvt, delta);
             break;
 
-        case 1:
-            if (state->state != 1) {
+        case AUDIO_EVENT_STOP:
+            if (state->state != PLAYBACK_PLAYING) {
                 return;
             }
             if (sound == 0) {
                 return;
             }
-            delta = func_800BF3CC(sound->envelope->releaseTime, state->pitch);
-            func_800C82A0(sndp->drvr, voice, 0, delta);
+            /* Fade to silence over the scaled release time, or stop immediately if it is zero. */
+            delta = soundPlayerScaleTime(sound->envelope->releaseTime, state->pitch);
+            synthVoiceSetVolume(player->drvr, voice, 0, delta);
             if (delta) {
-                updateEvt.type = 7;
+                updateEvt.type = AUDIO_EVENT_END;
                 updateEvt.msg.generic.snd = state;
-                func_800C7CDC(&sndp->evtq, &updateEvt, delta);
-                state->state = 2;
+                audioEventQueuePost(&player->evtq, &updateEvt, delta);
+                state->state = PLAYBACK_RELEASING;
             } else {
-                func_800C8470(sndp->drvr, voice);
-                func_800C84F0(sndp->drvr, voice);
-                func_800BF350(&sndp->evtq, state);
-                state->state = 0;
+                synthVoiceStop(player->drvr, voice);
+                synthVoiceFree(player->drvr, voice);
+                audioEventQueueFlushSound(&player->evtq, state);
+                state->state = PLAYBACK_STOPPED;
             }
             break;
 
-        case 2:
+        /* Keep the new setting for the next play even when the sound is stopped. */
+        case AUDIO_EVENT_PAN:
             state->pan = evt->msg.pan.pan;
-            if (state->state == 1 && sound != 0) {
-                panTmp = state->pan + sound->samplePan - 64;
-                if (panTmp <= 0) {
-                    panTmp = 0;
+            if (state->state == PLAYBACK_PLAYING && sound != 0) {
+                mixedPan = state->pan + sound->samplePan - 64;
+                if (mixedPan <= 0) {
+                    mixedPan = 0;
                 }
-                if (panTmp < 127) {
-                    pan = (unsigned char)panTmp;
+                if (mixedPan < 127) {
+                    pan = (unsigned char)mixedPan;
                 } else {
                     pan = 127;
                 }
-                func_800C8210(sndp->drvr, voice, pan);
+                synthVoiceSetPan(player->drvr, voice, pan);
             }
             break;
 
-        case 4:
+        case AUDIO_EVENT_PITCH:
             if ((state->pitch = evt->msg.pitch.pitch) < 0.0001) {
                 state->pitch = 0.0001f;
             }
-            if (state->state == 1) {
-                func_800C8340(sndp->drvr, voice, state->pitch);
+            if (state->state == PLAYBACK_PLAYING) {
+                synthVoiceSetPitch(player->drvr, voice, state->pitch);
             }
             break;
 
-        case 8:
+        case AUDIO_EVENT_FX_MIX:
             state->fxMix = evt->msg.fx.mix;
-            if (state->state == 1) {
-                func_800C83D0(sndp->drvr, voice, state->fxMix);
+            if (state->state == PLAYBACK_PLAYING) {
+                synthVoiceSetEffectMix(player->drvr, voice, state->fxMix);
             }
             break;
 
-        case 3:
+        case AUDIO_EVENT_VOLUME:
             state->vol = evt->msg.vol.vol;
-            if (state->state == 1 && sound != 0) {
+            if (state->state == PLAYBACK_PLAYING && sound != 0) {
                 decayVol = (sound->envelope->decayVolume * state->vol) / 127;
-                func_800C82A0(sndp->drvr, voice, decayVol, 1000);
+                synthVoiceSetVolume(player->drvr, voice, decayVol, 1000); /* 1 ms ramp */
             }
             break;
 
-        case 6:
-            if (sound->envelope->decayTime != -1) {
+        case AUDIO_EVENT_DECAY:
+            /* A sustained sound waits for an explicit stop. */
+            if (sound->envelope->decayTime != ENVELOPE_SUSTAIN) {
                 decayVol = (sound->envelope->decayVolume * state->vol) / 127;
-                delta = func_800BF3CC(sound->envelope->decayTime, state->pitch);
-                func_800C82A0(sndp->drvr, voice, decayVol, delta);
-                updateEvt.type = 1;
+                delta = soundPlayerScaleTime(sound->envelope->decayTime, state->pitch);
+                synthVoiceSetVolume(player->drvr, voice, decayVol, delta);
+                updateEvt.type = AUDIO_EVENT_STOP;
                 updateEvt.msg.generic.snd = state;
-                func_800C7CDC(&sndp->evtq, &updateEvt, delta);
+                audioEventQueuePost(&player->evtq, &updateEvt, delta);
             }
             break;
 
-        case 7:
-            func_800C8470(sndp->drvr, voice);
-            func_800C84F0(sndp->drvr, voice);
-            func_800BF350(&sndp->evtq, state);
-            state->state = 0;
+        case AUDIO_EVENT_END:
+            synthVoiceStop(player->drvr, voice);
+            synthVoiceFree(player->drvr, voice);
+            audioEventQueueFlushSound(&player->evtq, state);
+            state->state = PLAYBACK_STOPPED;
             break;
 
-        case 5:
+        case AUDIO_EVENT_TICK:
         default:
             break;
     }
 }
 
-static int func_800BF3DC(void *node)
+/* Synthesizer callback that dispatches due sound player events and returns microseconds until next event. */
+static int soundPlayerDispatch(void *node)
 {
-    ALSndPlayer *sndp = (ALSndPlayer *)node;
+    ALSndPlayer *player = (ALSndPlayer *)node;
     ALEvent evt;
 
     do {
-        switch (sndp->nextEvent.type) {
-            case 5:
-                evt.type = 5;
-                func_800C7CDC(&sndp->evtq, &evt, sndp->frameTime);
+        switch (player->nextEvent.type) {
+            case AUDIO_EVENT_TICK:
+                evt.type = AUDIO_EVENT_TICK;
+                audioEventQueuePost(&player->evtq, &evt, player->frameTime);
                 break;
 
             default:
-                func_800BF3D4(sndp, &sndp->nextEvent);
+                soundPlayerHandleEvent(player, &player->nextEvent);
                 break;
         }
-        sndp->nextDelta = func_800C7E00(&sndp->evtq, &sndp->nextEvent);
-    } while (sndp->nextDelta == 0);
+        player->nextDelta = audioEventQueueNext(&player->evtq, &player->nextEvent);
+    } while (player->nextDelta == 0);
 
-    sndp->curTime += sndp->nextDelta;
-    return sndp->nextDelta;
+    player->curTime += player->nextDelta;
+    return player->nextDelta;
 }
 
-void func_800BF924(ALSndPlayer *sndp, ALSndpConfig *c)
+/* Initializes a sound player, allocates its states and event queue, and registers it with the synth. */
+void soundPlayerInit(ALSndPlayer *player, ALSndpConfig *config)
 {
     unsigned int i;
     ALEvent evt;
-    ALSoundState *sState;
+    ALSoundState *states;
     ALEventListItem *items;
 
-    sndp->maxSounds = c->maxSounds;
-    sndp->target = -1;
-    sndp->frameTime = 16000;
+    player->maxSounds = config->maxSounds;
+    player->target = NO_SOUND_SLOT;
+    player->frameTime = 16000;  /* 16 ms heartbeat period */
 
-    sState = (ALSoundState *)func_800BE820(0, 0, c->heap, 1, c->maxSounds * sizeof(ALSoundState));
-    sndp->sndState = sState;
-    for (i = 0; i < c->maxSounds; i++) {
-        sState[i].sound = 0;
+    states = (ALSoundState *)audioHeapAllocate(0, 0, config->heap, 1, config->maxSounds * sizeof(ALSoundState));
+    player->sndState = states;
+    for (i = 0; i < config->maxSounds; i++) {
+        states[i].sound = 0;
     }
 
-    items = (ALEventListItem *)func_800BE820(0, 0, c->heap, 1, c->maxEvents * sizeof(ALEventListItem));
-    func_800C7E8C(&sndp->evtq, items, c->maxEvents);
+    items = (ALEventListItem *)audioHeapAllocate(0, 0, config->heap, 1, config->maxEvents * sizeof(ALEventListItem));
+    audioEventQueueInit(&player->evtq, items, config->maxEvents);
 
-    sndp->drvr = &D_800E90D0->drvr;
-    sndp->node.next = 0;
-    sndp->node.handler = func_800BF3DC;
-    sndp->node.clientData = sndp;
-    func_800C7F00(sndp->drvr, &sndp->node);
+    player->drvr = &gAudioGlobals->drvr;
+    player->node.next = 0;
+    player->node.handler = soundPlayerDispatch;
+    player->node.clientData = player;
+    synthAddPlayer(player->drvr, &player->node);
 
-    evt.type = 5;
-    func_800C7CDC(&sndp->evtq, &evt, sndp->frameTime);
-    sndp->nextDelta = func_800C7E00(&sndp->evtq, &sndp->nextEvent);
+    evt.type = AUDIO_EVENT_TICK;
+    audioEventQueuePost(&player->evtq, &evt, player->frameTime);
+    player->nextDelta = audioEventQueueNext(&player->evtq, &player->nextEvent);
 }

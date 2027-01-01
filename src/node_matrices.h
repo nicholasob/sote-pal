@@ -4,14 +4,14 @@
 #include "matrix.h"
 
 /*
- * guess: the channel update and the node editor use the same rotation and scale matrices.
- * Offsets below are relative to the beginning of the set. With row vectors,
- * a rotation on the left acts in local space, one on the right in world space.
+ * guess: the channel update and node editor share a layout. They use different rotation slots.
+ * Offsets are relative to the beginning of the set. With row vectors, multiplying on the left
+ * rotates in node space and multiplying on the right rotates in the parent coordinate system.
  */
 typedef struct NodeEdit {
     Mat4 scale;                 /* 0x00, editor */
     Mat4 localRotation;         /* 0x40, animation channel */
-    Mat4 worldRotation;         /* 0x80, editor */
+    Mat4 parentRotation;        /* 0x80, editor post-multiplies the node matrix */
 } NodeEdit;
 
 /*
@@ -21,8 +21,8 @@ typedef struct NodeEdit {
  */
 typedef struct StepMatrices {
     Mat4 stretch;               /* scale */
-    Mat4 gun;                   /* local transform of the part */
-    Mat4 aim;                   /* rotation or world transform */
+    Mat4 gun;                   /* part or firing transform, also used in world space */
+    Mat4 aim;                   /* rotation or placement used for aiming and positioning parts */
 } StepMatrices;
 
 #endif
